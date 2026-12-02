@@ -14,8 +14,8 @@ from getpass import getpass
 import os
 import time
 import json
-import threading
 import uuid
+from collections import deque
 from urllib.parse import quote
 
 import asyncio
@@ -63,58 +63,51 @@ logger = logging.getLogger(__name__)
 ## Logger end
 
 """Global Variables Start"""
-ctrlLatency_log = [0.0] * 10  # (ms) Recent leader-to-follower latencies
-ctrlLatency_log_lock = threading.Lock()
-received_count = 0
 STATUS_PERIOD = 5.0
-stop_event = threading.Event()
-k_readFreq = 10  # (Hz) rate the arm joints are read and sent (RL-4.1)
+k_readFreq = 10  # (Hz) Python leader command rate and idle guard status rate
 """Global Variables End"""
 
 async def receive_loop(rtc, guard):
-    global received_count
     while True:
-        control = await rtc.receive_control()
-        control = json.loads(control)
-        ctrlLatency_ms = (time.time() - control["timestamp"]) * 1000
-        with ctrlLatency_log_lock:
-            ctrlLatency_log.pop(0)
-            ctrlLatency_log.append(ctrlLatency_ms)
-            received_count += 1
-        if "leadState" in control:
-            guard.submit_leader_state(control["leadState"])
-        logger.info("Received control: %r", control)
+        idle = asyncio.timeout(1 / k_readFreq)
+        try:
+            async with idle:
+                raw_control = await rtc.receive_control()
+        except TimeoutError:
+            if not idle.expired():
+                raise
+            rtc.send_control({"guard": guard.status()})
+            continue
+        try:
+            control = json.loads(raw_control)
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(control, dict) or "leadState" not in control:
+            continue
+
+        guard.submit_leader_state(control["leadState"])
+        timestamp = control.get("timestamp")
+        if type(timestamp) in (int, float) and 0 <= timestamp < float("inf"):
+            rtc.send_control({
+                "echo_timestamp": timestamp,
+                "leadState": guard.lead_state(),
+                "guard": guard.status(),
+            })
+        else:
+            rtc.send_control({"guard": guard.status()})
 
 
-async def send_loop(send_control, get_lead_state, guard=None):
-    global received_count
-    sent_count = 0
+async def send_leader_commands(send_control, latest, pending_timestamps):
     last_status = time.monotonic()
     while True:
-        with ctrlLatency_log_lock:
-            ctrlLatency_avg_ms = sum(ctrlLatency_log) / len(ctrlLatency_log)
-        lead_state = get_lead_state()
-        if lead_state is None:
-            await asyncio.sleep(1 / k_readFreq)
-            continue
-        message = {
-            "timestamp": time.time(),
-            "latency_avg_ms": ctrlLatency_avg_ms,
-            "leadState": lead_state,
-        }
-        if guard is not None:
-            message["guard"] = guard.status()  # repeated every send, so a lost packet doesn't hide a stop
-        send_result = send_control(message)
-        sent_count += bool(send_result)
-        logger.debug("telemetry: %s", json.dumps({**message, "sent": send_result}))
-
-        if time.monotonic() - last_status >= STATUS_PERIOD:
-            with ctrlLatency_log_lock:
-                received, received_count = received_count, 0
-            logger.info("status: sent %d telemetry, received %d controls, latency avg %.1f ms",
-                        sent_count, received, ctrlLatency_avg_ms)
-            sent_count = 0
-            last_status = time.monotonic()        
+        now = time.monotonic()
+        if latest["lead_state"] is not None:
+            send_control({"timestamp": now, "leadState": latest["lead_state"]})
+            pending_timestamps.append(now)
+        if now - last_status >= STATUS_PERIOD:
+            rtt_ms = latest["rtt_ms"] if now - latest["rtt_time"] <= 1 else None
+            logger.info("Control RTT: %s", "N/A" if rtt_ms is None else f"{rtt_ms:.1f} ms")
+            last_status = now
         await asyncio.sleep(1 / k_readFreq)
 
 async def run_follower(guard, robot_name, robot_role, api_key):
@@ -131,9 +124,7 @@ async def run_follower(guard, robot_name, robot_role, api_key):
         await rtc.connect()
         print("connected")
         logger.info("RTC connected")
-        async with asyncio.TaskGroup() as tasks:
-            tasks.create_task(receive_loop(rtc, guard))
-            tasks.create_task(send_loop(rtc.send_control, guard.lead_state, guard))
+        await receive_loop(rtc, guard)
     finally:
         await rtc.close()
         for camera in cameras:
@@ -179,18 +170,31 @@ async def run_leader(teleop_device, lock, robot_name, robot_role, api_key):
                 channel = pc.createDataChannel("teleop", ordered=False, maxRetransmits=0)
                 ready = asyncio.Event()
                 channel.on("open", ready.set)
-                latest = {"guard": {}, "time": 0.0, "lead_state": None}
+                latest = {
+                    "guard": {}, "time": 0.0, "lead_state": None,
+                    "rtt_ms": None, "rtt_time": 0.0,
+                }
+                pending_timestamps = deque(maxlen=128)
 
                 @channel.on("message")
                 def on_message(message):
                     # Robot telemetry carries the collision guard's status; keep the newest one
                     try:
-                        guard_status = json.loads(message).get("guard")
+                        telemetry = json.loads(message)
                     except (ValueError, AttributeError):
                         return
+                    if not isinstance(telemetry, dict):
+                        return
+                    now = time.monotonic()
+                    timestamp = telemetry.get("echo_timestamp")
+                    if type(timestamp) in (int, float) and timestamp in pending_timestamps:
+                        pending_timestamps.remove(timestamp)
+                        latest["rtt_ms"] = (now - timestamp) * 1000
+                        latest["rtt_time"] = now
+                    guard_status = telemetry.get("guard")
                     if isinstance(guard_status, dict):
                         latest["guard"] = guard_status
-                        latest["time"] = time.monotonic()
+                        latest["time"] = now
                 await pc.setLocalDescription(await pc.createOffer())
                 async with http.ws_connect(f"{base}{path}", params={"api_key": api_key}) as ws:
                     await ws.send_json({
@@ -212,10 +216,9 @@ async def run_leader(teleop_device, lock, robot_name, robot_role, api_key):
                     if channel.readyState != "open":
                         raise ConnectionError("Direct control channel closed")
                     channel.send(json.dumps(message))
-                    return True
 
                 locker = asyncio.create_task(lock_loop(teleop_device, lock, latest))
-                await send_loop(send_direct, lambda: latest["lead_state"])
+                await send_leader_commands(send_direct, latest, pending_timestamps)
         except (aiohttp.ClientError, ConnectionError, TimeoutError) as error:
             logger.warning("Direct RTC disconnected: %s; retrying", error)
         finally:

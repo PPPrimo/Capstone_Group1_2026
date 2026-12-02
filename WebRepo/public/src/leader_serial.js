@@ -139,7 +139,6 @@ export function initSerialLeader(onConnected) {
                 const positions = await device.getPositions();
                 if (leader !== device) break;
                 window.liveWebRTC.sendControl({
-                    timestamp: Date.now() / 1000,
                     leadState: { motors: Object.fromEntries(Object.entries(positions).map(([motor, position]) => [motor, { position }])) }
                 });
                 try {

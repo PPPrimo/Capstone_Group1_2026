@@ -45,7 +45,7 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, latency, vid
         old.abort.abort();
         clearTimeout(old.deadline);
         clearTimeout(old.disconnectTimer);
-        latency.textContent = 'Latency: N/A';
+        latency.textContent = 'Control RTT: N/A';
         latency.style.color = '';
         guardStatus = null;
         if (old.ws) {
@@ -108,31 +108,30 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, latency, vid
         });
     }
 
-    async function showMessage(s, data, channel) {
+    async function showMessage(s, data) {
+        const receivedAt = performance.now();
         if (data instanceof Blob) data = await data.text();
         else if (data instanceof ArrayBuffer) data = new TextDecoder().decode(data);
         if (!current(s)) return;
 
         const obj = JSON.parse(data);
-        latency.textContent = Number.isFinite(obj.latency_avg_ms) && obj.latency_avg_ms >= 0
-            ? `Latency: ${obj.latency_avg_ms.toFixed(2)} ms` : 'Latency: N/A';
+        if (s.pendingTimestamps.delete(obj.echo_timestamp)) {
+            s.rttMs = receivedAt - obj.echo_timestamp * 1000;
+            s.rttTime = receivedAt;
+        }
+        latency.textContent = s.rttMs !== null && receivedAt - s.rttTime <= 1000
+            ? `Control RTT: ${s.rttMs.toFixed(2)} ms` : 'Control RTT: N/A';
         // Collision guard status from the robot (repeated in every telemetry message).
         latency.style.color = '';
         if (obj.guard) {
             guardStatus = obj.guard;    // the leader lock in leader_serial.js reads this
-            guardTime = Date.now();
+            guardTime = receivedAt;
             if (obj.guard.state === 'stopped') {
                 latency.textContent += `  |  STOPPED: collision on ${obj.guard.joint}. Back the leader off ${obj.guard.back_off_deg}° to resume.`;
                 latency.style.color = 'red';
             } else if (obj.guard.state === 'fault') {
                 latency.textContent += '  |  ROBOT FAULT: collision guard stopped (motor bus error).';
                 latency.style.color = 'red';
-            }
-        }
-
-        if (obj && typeof obj.timestamp === 'number' && Number.isFinite(obj.timestamp)) {
-            if (channel.readyState === 'open') {
-                window.liveWebRTC.sendControl({ timestamp: obj.timestamp });
             }
         }
 
@@ -144,7 +143,7 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, latency, vid
         channel.binaryType = 'arraybuffer';
         channel.onopen = whenCurrent(s, () => setText('DataChannel open. Waiting for data...'));
         channel.onmessage = whenCurrent(s, event => {
-            showMessage(s, event.data, channel).catch(error => connectionError(s, error));
+            showMessage(s, event.data).catch(error => connectionError(s, error));
         });
         channel.onclose = () => fail(s, 'DataChannel closed.');
         channel.onerror = event => fail(s, event.error?.message || 'DataChannel failed.');
@@ -172,6 +171,9 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, latency, vid
             robotRole: CONFIG.robotRole,
             pc: null,
             ws: null,
+            pendingTimestamps: new Set(),
+            rttMs: null,
+            rttTime: 0,
             abort: new AbortController(),
             stream: new MediaStream(),
             answerReceived: false
@@ -302,7 +304,7 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, latency, vid
         guardStatus() {
             // The robot's latest collision-guard status, or null if none arrived in the last second
             // (then the leader lock unlocks; the robot still holds its own stop).
-            if (guardStatus === null || Date.now() - guardTime > 1000) {
+            if (guardStatus === null || performance.now() - guardTime > 1000) {
                 return null;
             }
             return guardStatus;
@@ -310,9 +312,15 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, latency, vid
         sendControl(message) {
             const s = session;
             if (!master.checked || !current(s) || s.channel?.readyState !== 'open') return false;
+            const timestamp = performance.now() / 1000;
+            const command = { ...message, timestamp };
             // Carry the gate with each command; teleop is unordered and may drop packets.
             s.channel.send(JSON.stringify(s.mode === 'Control_Through_Server'
-                ? { master_mode: true, command: message } : message));
+                ? { master_mode: true, command } : command));
+            s.pendingTimestamps.add(timestamp);
+            if (s.pendingTimestamps.size > 128) {
+                s.pendingTimestamps.delete(s.pendingTimestamps.values().next().value);
+            }
             return true;
         }
     };
