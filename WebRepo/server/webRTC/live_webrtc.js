@@ -142,9 +142,9 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, latency, vid
         //setup the call back functions related to a channel (this is where the recieved data got used, right now it only displays them)
         channel.binaryType = 'arraybuffer';
         channel.onopen = whenCurrent(s, () => setText('DataChannel open. Waiting for data...'));
-        channel.onmessage = whenCurrent(s, event => {
-            showMessage(s, event.data).catch(error => connectionError(s, error));
-        });
+        // channel.onmessage = whenCurrent(s, event => {
+        //     showMessage(s, event.data).catch(error => connectionError(s, error));
+        // });
         channel.onclose = () => fail(s, 'DataChannel closed.');
         channel.onerror = event => fail(s, event.error?.message || 'DataChannel failed.');
     }
