@@ -158,17 +158,18 @@ def _stable(previous, current):
     # Align both endpoints to the same revolution before comparing them.
     low_shift = _signed_ticks(current[0] - low)
     high_shift = low_shift + (current[1] - current[0]) - span
-    return max(abs(low_shift), abs(high_shift)) < 0.05 * span
+    return 100 * (abs(low_shift) + abs(high_shift)) < span
 
 
 def _measure_ranges(bus, stop, original):
-    previous = {}
+    pending = sorted(bus.motors, key=lambda name: bus.motors[name].id)
+    ranges = {}
     monitors = {}
     limits = {}
     try:
         for attempt in range(1, MAX_PASSES + 1):
-            ranges = {}
-            for name in bus.motors:
+            remaining = []
+            for name in pending:
                 _check_cancel(stop)
                 print(f"Pass {attempt}: measuring {name}...", flush=True)
                 if name in monitors:
@@ -176,14 +177,18 @@ def _measure_ranges(bus, stop, original):
                 else:
                     monitors[name] = CurrentLimit()
                     limits[name] = bus.read("Torque_Limit", name, normalize=False)
+                previous = ranges.get(name)
                 low, high = ranges[name] = _measure(bus, name, stop, monitors)
-                print(f"{name}: limits {low} to {high}, holding center", flush=True)
                 _check_cancel(stop)
                 _set_torque_limit(bus, name, limits[name])
                 bus.enable_torque(name)
-            if previous and all(_stable(previous[n], ranges[n]) for n in ranges):
+                stable = previous is not None and _stable(previous, ranges[name])
+                print(f"{name}: limits {low} to {high}, holding center, stable={stable}", flush=True)
+                if not stable:
+                    remaining.append(name)
+            if not remaining:
                 break
-            previous = ranges
+            pending = remaining
         else:
             raise CalibrationError(f"Limits did not converge after {MAX_PASSES} passes")
     finally:
