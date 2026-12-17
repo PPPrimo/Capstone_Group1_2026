@@ -1,12 +1,20 @@
 from __future__ import annotations
 
 import argparse
+import math
+import sys
 import time
+from pathlib import Path
 from types import TracebackType
 from typing import Literal, Self
 
 from lerobot.motors import Motor, MotorNormMode
 from lerobot.motors.feetech import FeetechMotorsBus, OperatingMode
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from RobotFiles.Drivers.MotorDriver import MotorDriver
 
 
 RotationMode = Literal["speed", "degree", "step"]
@@ -267,32 +275,223 @@ class STS3215Motor:
         )
 
 
+class STS3215MotorGroup:
+    """Move several STS3215 servos using one serial connection."""
+
+    def __init__(self, motor_ids: list[int], *, port: str) -> None:
+        if not motor_ids or len(set(motor_ids)) != len(motor_ids):
+            raise ValueError("Supply a list of unique motor IDs.")
+        if any(not 0 <= motor_id <= 252 for motor_id in motor_ids):
+            raise ValueError("Motor IDs must be between 0 and 252.")
+        self.motor_names = {motor_id: f"motor_{motor_id}" for motor_id in motor_ids}
+        motors = {
+            name: Motor(motor_id, "sts3215", MotorNormMode.RANGE_M100_100)
+            for motor_id, name in self.motor_names.items()
+        }
+        self.bus = MotorDriver(port, motors=motors).bus
+        self.zero_velocities = dict.fromkeys(motors, 0)
+        self._needs_disarm = False
+
+    def __enter__(self) -> Self:
+        try:
+            if not self.bus.is_connected:
+                self.bus.connect()
+        except BaseException:
+            if self.bus.is_connected:
+                self.bus.disconnect(disable_torque=False)
+            raise
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        try:
+            if self._needs_disarm:
+                try:
+                    self.bus.disable_torque(num_retry=0)
+                except Exception:
+                    # A failed motor must not prevent disabling the others.
+                    for name in self.motor_names.values():
+                        try:
+                            self.bus.disable_torque(name, num_retry=0)
+                        except Exception:
+                            continue
+                    raise
+        finally:
+            self.bus.disconnect(disable_torque=False)
+            self._needs_disarm = False
+
+    def _prepare_velocity_mode(self) -> None:
+        self._needs_disarm = True
+        for name in self.motor_names.values():
+            self.bus.disable_torque(name, num_retry=0)
+            mode = self.bus.read("Operating_Mode", name, normalize=False)
+            if mode != OperatingMode.VELOCITY.value:
+                self.bus.write("Operating_Mode", name, OperatingMode.VELOCITY.value, normalize=False)
+                if self.bus.read("Operating_Mode", name, normalize=False) != OperatingMode.VELOCITY.value:
+                    raise RuntimeError(f"{name} did not enter velocity mode.")
+            self.bus.write("Goal_Velocity", name, 0, normalize=False)
+        self.bus.enable_torque()
+        for motor_id, name in self.motor_names.items():
+            if self.bus.read("Torque_Enable", name, normalize=False) != 1:
+                raise RuntimeError(f"Motor ID {motor_id} did not enable torque.")
+
+    def _move_relative(
+        self, targets: dict[str, int], speeds: dict[str, int], timeout_s: float
+    ) -> None:
+        steps_per_turn = STS3215Motor.STEPS_PER_REVOLUTION
+        half_turn = steps_per_turn // 2
+        previous_positions = {
+            name: self.bus.read("Present_Position", name, normalize=False)
+            for name, target in targets.items()
+            if target != 0
+        }
+        traveled = self.zero_velocities.copy()
+        stable_reads = dict.fromkeys(previous_positions, 0)
+        velocities = {
+            name: speeds[name] * ((target > 0) - (target < 0))
+            for name, target in targets.items()
+        }
+        deadline = time.monotonic() + timeout_s
+        self.bus.sync_write("Goal_Velocity", velocities, normalize=False)
+
+        while time.monotonic() < deadline:
+            time.sleep(0.02)
+            next_velocities = self.zero_velocities.copy()
+            for name, count in stable_reads.items():
+                if count >= 3:
+                    continue
+                position = self.bus.read("Present_Position", name, normalize=False)
+                delta = position - previous_positions[name]
+                traveled[name] += (delta + half_turn) % steps_per_turn - half_turn
+                previous_positions[name] = position
+                target = targets[name]
+                remaining = target - traveled[name]
+                tolerance = min(3, abs(target) // 2)
+                if abs(remaining) <= tolerance:
+                    stable_reads[name] += 1
+                else:
+                    stable_reads[name] = 0
+                    speed = min(speeds[name], max(10, 2 * abs(remaining)))
+                    next_velocities[name] = speed if remaining > 0 else -speed
+
+            if all(count >= 3 for count in stable_reads.values()):
+                return
+            if next_velocities != velocities:
+                self.bus.sync_write("Goal_Velocity", next_velocities, normalize=False)
+                velocities = next_velocities
+
+        unfinished = ", ".join(
+            f"ID {motor_id}: requested {targets[name]} steps, measured {traveled[name]} steps"
+            for motor_id, name in self.motor_names.items()
+            if name in stable_reads and stable_reads[name] < 3
+        )
+        raise TimeoutError(f"Group move timed out after {timeout_s:.2f}s. {unfinished}")
+
+    def rotate(
+        self,
+        mode: RotationMode,
+        values: list[float],
+        *,
+        duration_s: float = 1.0,
+        movement_speeds: list[int] | None = None,
+        timeout_s: float = 10.0,
+    ) -> None:
+        names = list(self.motor_names.values())
+        if len(values) != len(names):
+            raise ValueError("Supply one movement value per motor ID.")
+        if mode not in ("speed", "degree", "step"):
+            raise ValueError(f"Unknown mode {mode!r}.")
+        if not all(math.isfinite(value) for value in values):
+            raise ValueError("Motor values must be finite.")
+        limit = duration_s if mode == "speed" else timeout_s
+        if not math.isfinite(limit) or limit <= 0:
+            raise ValueError("The run duration or move timeout must be finite and positive.")
+
+        convert = STS3215Motor.degrees_to_steps if mode == "degree" else round
+        targets = {
+            name: STS3215Motor._validate_signed_value(convert(value), mode)
+            for name, value in zip(names, values, strict=True)
+        }
+        if mode != "speed":
+            if movement_speeds is None:
+                movement_speeds = [300] * len(names)
+            if len(movement_speeds) != len(names):
+                raise ValueError("Supply one movement speed per motor ID.")
+            speeds = {
+                name: abs(STS3215Motor._validate_signed_value(speed, "movement_speed"))
+                for name, speed in zip(names, movement_speeds, strict=True)
+            }
+            if any(speed == 0 for speed in speeds.values()):
+                raise ValueError("Movement speeds must be greater than zero.")
+            if not any(targets.values()):
+                return
+
+        self._prepare_velocity_mode()
+        try:
+            if mode == "speed":
+                self.bus.sync_write("Goal_Velocity", targets, normalize=False)
+                time.sleep(duration_s)
+            else:
+                self._move_relative(targets, speeds, timeout_s)
+        finally:
+            self.bus.sync_write("Goal_Velocity", self.zero_velocities, normalize=False)
+
+
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Rotate one STS3215 using LeRobot speed, degree, or step mode."
+        description="Rotate STS3215 motors on one bus using speed, degree, or step mode."
     )
     parser.add_argument("--port", required=True, help="Motor bus port, e.g. COM5")
-    parser.add_argument("--id", required=True, type=int, help="STS3215 motor ID")
+    parser.add_argument("--id", required=True, type=int, nargs="+", help="STS3215 motor IDs")
     parser.add_argument(
         "--mode",
         required=True,
         choices=("speed", "degree", "step"),
     )
-    parser.add_argument("--value", required=True, type=float)
+    parser.add_argument(
+        "--value", required=True, type=float, nargs="+",
+        help="One value for all motors or one per ID in the same order",
+    )
     parser.add_argument("--duration", type=float, default=1.0)
-    parser.add_argument("--movement-speed", type=int, default=300)
+    parser.add_argument(
+        "--movement-speed", type=int, nargs="+", default=[300],
+        help="One relative-move speed for all motors or one per ID",
+    )
     parser.add_argument("--timeout", type=float, default=10.0)
-    return parser.parse_args()
+    args = parser.parse_args()
+    if len(set(args.id)) != len(args.id):
+        parser.error("--id must contain unique motor IDs")
+    for option, values in (("--value", args.value), ("--movement-speed", args.movement_speed)):
+        if len(values) == 1:
+            values *= len(args.id)
+        elif len(values) != len(args.id):
+            parser.error(f"{option} needs one value for all motors or one per ID")
+    return args
 
 
 def main() -> None:
     args = _parse_args()
-    with STS3215Motor(args.port, args.id) as motor:
+    if len(args.id) > 1:
+        with STS3215MotorGroup(args.id, port=args.port) as group:
+            group.rotate(
+                args.mode,
+                args.value,
+                duration_s=args.duration,
+                movement_speeds=args.movement_speed,
+                timeout_s=args.timeout,
+            )
+        return
+
+    with STS3215Motor(args.port, args.id[0]) as motor:
         motor.rotate(
             args.mode,
-            args.value,
+            args.value[0],
             duration_s=args.duration,
-            movement_speed=args.movement_speed,
+            movement_speed=args.movement_speed[0],
             timeout_s=args.timeout,
         )
 
