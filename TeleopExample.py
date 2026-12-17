@@ -1,14 +1,9 @@
-
-
-from RobotFiles.Drivers.FollowerArm import FollowerRobotConfig
+from RobotFiles.Drivers.FollowerArm import Follower, FollowerRobotConfig
 from RobotFiles.Drivers.AutoCalibration import calibrate_ranges
-from RobotFiles.Drivers.FollowerArm import Follower
 from RobotFiles.Drivers.FollowerArm.FollowerConnection import FollowerConnection
 from RobotFiles.Drivers.LeaderArm import LeaderTeleopConfig, Leader
 from RobotFiles.Drivers.LeaderArm.LeaderLock import LeaderLock
-from RobotFiles.WebRTC import RobotRTC, CameraSource, SideBySide 
-
-from RobotFiles.WebRTC import RobotRTC
+from RobotFiles.WebRTC import RobotRTC, CameraSource, SideBySide
 
 from pathlib import Path
 import argparse
@@ -23,7 +18,7 @@ from urllib.parse import quote
 import asyncio
 import logging
 import aiohttp
-from aiortc import RTCPeerConnection, RTCSessionDescription, RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription
+from aiortc import RTCPeerConnection, RTCSessionDescription, RTCConfiguration, RTCIceServer
 
 # Cameras streamed to the browser
 CAMERAS = [
@@ -89,14 +84,13 @@ async def receive_loop(rtc, arm):
             continue
 
         status, pose = arm.exchange(control["leadState"])
+        reply = {"guard": status}
         timestamp = control.get("timestamp")
         if type(timestamp) in (int, float) and 0 <= timestamp < float("inf"):
-            reply = {"echo_timestamp": timestamp, "guard": status}
+            reply["echo_timestamp"] = timestamp
             if pose is not None:
                 reply["leadState"] = pose
-            rtc.send_control(reply)
-        else:
-            rtc.send_control({"guard": status})
+        rtc.send_control(reply)
 
 
 async def send_leader_commands(send_control, latest, pending_timestamps):
@@ -258,32 +252,27 @@ def main():
     arm = None
     lock = None
     try:
-        if not args.auto_calibrate:
-            api_key = load_api_key()
         if args.type == "Follower":
-            teleop_config = FollowerRobotConfig(
-                port=args.port,
-                id="PrimoFollower",
-                calibration_dir=Path("RobotFiles/calibration/follower")
-            )
-            if args.auto_calibrate:
-                calibrate_ranges(Follower(teleop_config))
-                return
+            device_class, config_class = Follower, FollowerRobotConfig
+        else:
+            device_class, config_class = Leader, LeaderTeleopConfig
+        config = config_class(
+            port=args.port,
+            id=f"Primo{args.type}",
+            calibration_dir=Path("RobotFiles/calibration") / args.type.lower(),
+        )
+        if args.auto_calibrate:
+            calibrate_ranges(device_class(config))
+            return
+
+        api_key = load_api_key()
+        if args.type == "Follower":
             guard_log_dir = WORKSPACE_DIR / "local_logs" if args.guard_log else None
-            arm = FollowerConnection(teleop_config, log_dir=guard_log_dir)
+            arm = FollowerConnection(config, log_dir=guard_log_dir)
             arm.start()
             asyncio.run(run_follower(arm, args.robot_name, args.robot_role, api_key))
-
-        elif args.type == "Leader":
-            teleop_config = LeaderTeleopConfig(
-                port=args.port,
-                id="PrimoLeader",
-                calibration_dir=Path("RobotFiles/calibration/leader")
-            )
-            if args.auto_calibrate:
-                calibrate_ranges(Leader(teleop_config))
-                return
-            teleop_device = Leader(teleop_config)
+        else:
+            teleop_device = Leader(config)
             teleop_device.connect()
             lock = LeaderLock(teleop_device, torque_pct=args.lock_torque).start()
             asyncio.run(run_leader(teleop_device, lock, args.robot_name, args.robot_role, api_key))

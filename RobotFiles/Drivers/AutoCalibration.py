@@ -1,8 +1,8 @@
 """Supervised STS3215 range discovery with the arm centered and supported."""
 
 import time
-from tempfile import NamedTemporaryFile
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from lerobot.motors import MotorCalibration
 from lerobot.motors.feetech import OperatingMode
@@ -28,9 +28,9 @@ def _check_cancel(stop):
 def _seek(bus, motor, start, target, *, returning=False, stop=None):
     """Advance a bounded position goal. Return (observed endpoint, stalled)."""
     direction = 1 if target > start else -1
-    goal = anchor = previous = start
+    goal = anchor = previous = furthest = start
     began = last_motion = last_sample = time.monotonic()
-    high_since = None
+    stationary_since = None
     limit = k_currentLimit[motor]
     while True:
         _check_cancel(stop)
@@ -47,25 +47,29 @@ def _seek(bus, motor, start, target, *, returning=False, stop=None):
             raise RuntimeError(f"{motor}: current ceiling reached ({current:.0f} mA)")
         if abs(position - target) <= JITTER:
             return position, False
-        if (position - anchor) * direction < -8:
+        progress = (position - furthest) * direction
+        if progress < -8:
             raise RuntimeError(f"{motor}: moved opposite to command")
-        if (position - anchor) * direction > JITTER:
+        if progress > 0:
+            furthest = position
+        if abs(position - anchor) > JITTER:
             anchor, last_motion = position, now
-            high_since = None
-        # Require consecutive high-current samples during the same stationary interval.
-        if current < limit / 2 or (goal - position) * direction <= JITTER:
-            high_since = None
-        elif high_since is None:
-            high_since = now
-        elif now - high_since >= STALL_S:
+            stationary_since = None
+        # Count stillness only while a movement command remains outstanding.
+        pending = (goal - position) * direction
+        if pending <= JITTER:
+            stationary_since = None
+        elif stationary_since is None:
+            stationary_since = now
+        elif now - stationary_since >= STALL_S:
             if returning or abs(position - start) < 32:
                 raise RuntimeError(f"{motor}: blocked before completing travel")
             return position, True
         if now - last_motion > 0.8:
             raise RuntimeError(f"{motor}: no progress without a confirmed stop")
         # Limit the pending travel even if communication is interrupted.
-        step = min(4, (target - goal) * direction, 32 - (goal - position) * direction)
-        if step > 0 and high_since is None:
+        step = min(4, (target - goal) * direction, 32 - pending)
+        if step > 0:
             goal += direction * step
             bus.write("Goal_Position", motor, goal, normalize=False)
         time.sleep(POLL_S)
@@ -100,48 +104,54 @@ def _measure(bus, motor, stop=None):
         bus.write("Torque_Limit", motor, saved["Torque_Limit"], normalize=False)
 
 
+def _measure_ranges(bus, stop):
+    offsets = bus.set_half_turn_homings()
+    measured = {}
+    for name, motor in bus.motors.items():
+        print(f"Measuring {name}...", flush=True)
+        low, high = _measure(bus, name, stop)
+        print(f"{name}: {low} to {high}", flush=True)
+        measured[name] = MotorCalibration(
+            id=motor.id, drive_mode=0, homing_offset=offsets[name],
+            range_min=low, range_max=high,
+        )
+    return measured
+
+
 def calibrate_connected(device, stop=None):
-    """Sweep on the existing connection before the arm starts accepting commands."""
-    bus = device.bus
+    """Commit measured ranges only after every joint and the readback succeed."""
+    _check_cancel(stop)
     try:
-        _check_cancel(stop)
-        bus.disable_torque()
-        original = bus.read_calibration()
-        previous = device.calibration
-        try:
-            offsets = bus.set_half_turn_homings()
-            measured = {}
-            for name, motor in bus.motors.items():
-                print(f"Measuring {name}...", flush=True)
-                low, high = _measure(bus, name, stop)
-                print(f"{name}: {low} to {high}", flush=True)
-                measured[name] = MotorCalibration(
-                    id=motor.id, drive_mode=0, homing_offset=offsets[name],
-                    range_min=low, range_max=high,
-                )
-            _check_cancel(stop)
-            bus.write_calibration(measured)
-            if bus.read_calibration() != measured:
-                raise RuntimeError("Calibration readback mismatch")
-            device.calibration = measured
-            path = Path(device.calibration_fpath)
-            with NamedTemporaryFile(dir=path.parent, delete=False) as temp:
-                pending = Path(temp.name)
-            try:
-                device._save_calibration(pending)
-                pending.replace(path)
-            finally:
-                pending.unlink(missing_ok=True)
-        except BaseException:
-            device.calibration = previous
-            bus.disable_torque(num_retry=3)
-            bus.write_calibration(original)
-            raise
-        print(f"Calibration saved to {path}")
-    except CalibrationError:
-        raise
-    except Exception as error:
+        _run_calibration(device, stop)
+    except (OSError, RuntimeError) as error:
+        # A serial failure during a sweep or rollback must not trigger a retry.
         raise CalibrationError(f"Automatic calibration failed: {error}") from error
+
+
+def _run_calibration(device, stop):
+    bus = device.bus
+    bus.disable_torque()
+    original = bus.read_calibration()
+    previous = device.calibration
+    try:
+        measured = _measure_ranges(bus, stop)
+        _check_cancel(stop)
+        bus.write_calibration(measured)
+        if bus.read_calibration() != measured:
+            raise CalibrationError("Calibration readback mismatch")
+
+        device.calibration = measured
+        path = Path(device.calibration_fpath)
+        with TemporaryDirectory(dir=path.parent) as folder:
+            pending = Path(folder) / path.name
+            device._save_calibration(pending)
+            pending.replace(path)
+    except BaseException:
+        device.calibration = previous
+        bus.disable_torque(num_retry=3)
+        bus.write_calibration(original)
+        raise
+    print(f"Calibration saved to {path}")
 
 
 def calibrate_ranges(device):

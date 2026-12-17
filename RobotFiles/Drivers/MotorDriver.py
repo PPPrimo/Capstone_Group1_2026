@@ -1,20 +1,23 @@
 """Shared Feetech motor communication for the leader and follower arms."""
 
+import logging
 from threading import RLock
 
 from serial.tools import list_ports
 
-from lerobot.motors.feetech import FeetechMotorsBus
+from lerobot.motors import MotorCalibration
+from lerobot.motors.feetech import FeetechMotorsBus, OperatingMode
 from lerobot.robots.utils import ensure_safe_goal_position
 from lerobot.utils.decorators import check_if_not_connected
+
+
+logger = logging.getLogger(__name__)
 
 
 class MotorDriver:
 
     def __init__(self, port, *, motors, calibration=None, num_read_retries=0, max_relative_target=None):
         """Create a bus using the motor definitions supplied by the arm."""
-        if not motors:
-            raise ValueError("At least one motor must be defined for the bus")
         if port == "auto":
             port = self.find_port(motors)
         self.bus = FeetechMotorsBus(port=port, motors=motors, calibration=calibration)
@@ -41,10 +44,7 @@ class MotorDriver:
             try:
                 bus.connect()  # Checks the configured models and firmware.
                 # The handshake only pings configured IDs. Discover every responder.
-                detected = bus.broadcast_ping(raise_on_error=True)
-                if not detected:
-                    raise ConnectionError("No motor IDs returned by broadcast ping")
-                found_ids = set(detected)
+                found_ids = set(bus.broadcast_ping(raise_on_error=True) or ())
                 if found_ids != expected_ids:
                     raise RuntimeError(
                         f"Detected motor IDs {sorted(found_ids)}, "
@@ -80,17 +80,57 @@ class MotorDriver:
     def action_features(self):
         return {f"{motor}.pos": float for motor in self.bus.motors}
 
-    def connect(self):
+    def connect(self, *, calibrate=False, stop=None):
         with self._lock:
             self.bus.connect()
+        if calibrate and not self.is_calibrated:
+            from .AutoCalibration import calibrate_connected
 
-    def _calibrate_if_needed(self, stop=None):
-        if self.is_calibrated:
-            return
-        from .AutoCalibration import calibrate_connected
+            print("Missing or mismatched calibration. Starting powered range sweep.", flush=True)
+            calibrate_connected(self, stop)
 
-        print("Missing or mismatched calibration. Starting powered range sweep.", flush=True)
-        calibrate_connected(self, stop)
+    def calibrate(self) -> None:
+        if self.calibration:
+            # Calibration file exists, ask user whether to use it or run new calibration
+            user_input = input(
+                f"Press ENTER to use provided calibration file associated with the id {self.id}, or type 'c' and press ENTER to run calibration: "
+            )
+            if user_input.strip().lower() != "c":
+                logger.info(f"Writing calibration file associated with the id {self.id} to the motors")
+                self.bus.write_calibration(self.calibration)
+                return
+
+        logger.info(f"\nRunning calibration of {self}")
+        self.bus.disable_torque()
+        for motor in self.bus.motors:
+            self.bus.write("Operating_Mode", motor, OperatingMode.POSITION.value)
+
+        input(f"Move {self} to the middle of its range of motion and press ENTER....")
+        homing_offsets = self.bus.set_half_turn_homings()
+
+        full_turn_motor = "wrist_roll"
+        unknown_range_motors = [motor for motor in self.bus.motors if motor != full_turn_motor]
+        print(
+            f"Move all joints except '{full_turn_motor}' sequentially through their "
+            "entire ranges of motion.\nRecording positions. Press ENTER to stop..."
+        )
+        range_mins, range_maxes = self.bus.record_ranges_of_motion(unknown_range_motors)
+        range_mins[full_turn_motor] = 0
+        range_maxes[full_turn_motor] = 4095
+
+        self.calibration = {}
+        for motor, m in self.bus.motors.items():
+            self.calibration[motor] = MotorCalibration(
+                id=m.id,
+                drive_mode=0,
+                homing_offset=homing_offsets[motor],
+                range_min=range_mins[motor],
+                range_max=range_maxes[motor],
+            )
+
+        self.bus.write_calibration(self.calibration)
+        self._save_calibration()
+        print(f"Calibration saved to {self.calibration_fpath}")
 
     @check_if_not_connected
     def disconnect(self, disable_torque=True):
@@ -98,9 +138,9 @@ class MotorDriver:
             self.bus.disconnect(disable_torque)
 
     @check_if_not_connected
-    def _read(self, register):
+    def _read(self, register, *, normalize=True):
         with self._lock:
-            return self.bus.sync_read(register, num_retry=self.num_read_retries)
+            return self.bus.sync_read(register, normalize=normalize, num_retry=self.num_read_retries)
 
     def get_position(self):
         return self._read("Present_Position")
@@ -111,17 +151,13 @@ class MotorDriver:
         values = self.bus._normalize({motors[name].id: value for name, value in raw.items()})
         return {name: values[motors[name].id] for name in raw}
 
-    @check_if_not_connected
     def position_sample(self):
         """Read once for the local guard and the calibrated percentage packet."""
-        with self._lock:
-            raw = self.bus.sync_read("Present_Position", normalize=False, num_retry=self.num_read_retries)
+        raw = self._read("Present_Position", normalize=False)
         motors = {}
         for name, value in raw.items():
             cal = self.bus.calibration[name]
             span = cal.range_max - cal.range_min
-            if span <= 0:
-                raise ValueError(f"Invalid calibration range for {name}")
             offset = min(span, max(0, value - cal.range_min))
             # Round to the nearest basis point (0.01%), including half-up ties.
             motors[name] = {"position_bp": (offset * 10000 + span // 2) // span}
