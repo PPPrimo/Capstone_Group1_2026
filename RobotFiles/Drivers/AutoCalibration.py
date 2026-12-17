@@ -14,7 +14,7 @@ POLL_S = 0.02
 STALL_S = 1.0  # Continuous stillness during sweeps, returns and edge backoff.
 JITTER = 2  # encoder counts
 EDGE_BACKOFF = round(10 * 4095 / 360)  # 10 degrees
-TORQUE_CAP = 150  # 15% of the STS3215 torque limit scale
+SWEEP_CAP = 150  # 15% while probing for mechanical stops
 
 
 class CalibrationError(Exception):
@@ -26,6 +26,12 @@ def _check_cancel(stop):
         raise CalibrationError("Calibration cancelled during shutdown")
 
 
+def _set_torque_limit(bus, motor, limit):
+    bus.write("Torque_Limit", motor, limit, normalize=False)
+    if limit <= 0 or bus.read("Torque_Limit", motor, normalize=False) != limit:
+        raise RuntimeError(f"{motor}: cannot verify torque limit {limit}")
+
+
 def _seek(bus, motor, start, target, *, returning=False, stop=None):
     """Advance a bounded position goal. Return (observed endpoint, stalled)."""
     direction = 1 if target > start else -1
@@ -33,10 +39,13 @@ def _seek(bus, motor, start, target, *, returning=False, stop=None):
     began = last_motion = last_sample = time.monotonic()
     limit = k_currentLimit[motor]
     if returning:
-        # Use the configured servo speed for returns and the edge backoff.
+        # Replace the old goal before raising torque so it cannot push harder into the stop.
         _check_cancel(stop)
+        sweep_limit = bus.read("Torque_Limit", motor, normalize=False)
+        maximum = bus.read("Max_Torque_Limit", motor, normalize=False)
         goal = target
         bus.write("Goal_Position", motor, goal, normalize=False)
+        _set_torque_limit(bus, motor, maximum)
     while True:
         _check_cancel(stop)
         position = bus.read("Present_Position", motor, normalize=False)
@@ -51,6 +60,8 @@ def _seek(bus, motor, start, target, *, returning=False, stop=None):
         if current >= limit:
             raise RuntimeError(f"{motor}: current ceiling reached ({current:.0f} mA)")
         if abs(position - target) <= JITTER:
+            if returning:
+                _set_torque_limit(bus, motor, sweep_limit)
             return position, False
         progress = (position - furthest) * direction
         if progress < -8:
@@ -99,15 +110,13 @@ def _measure(bus, motor, stop=None, *, offsets=None):
     center = bus.read("Present_Position", motor, normalize=False)
     if abs(center - 2047) > 32:
         raise RuntimeError(f"{motor}: moved after centering")
-    cap = min(TORQUE_CAP, saved["Torque_Limit"])
+    cap = min(SWEEP_CAP, saved["Torque_Limit"], bus.read("Max_Torque_Limit", motor, normalize=False))
     try:
         bus.write("Goal_Position", motor, center, normalize=False)
         bus.write("Goal_Velocity", motor, 200, normalize=False)
         if bus.read("Goal_Velocity", motor, normalize=False) != 200:
             raise RuntimeError(f"{motor}: cannot verify return speed")
-        bus.write("Torque_Limit", motor, cap, normalize=False)
-        if cap <= 0 or bus.read("Torque_Limit", motor, normalize=False) != cap:
-            raise RuntimeError(f"{motor}: cannot verify torque cap")
+        _set_torque_limit(bus, motor, cap)
         _check_cancel(stop)
         bus.enable_torque(motor)
         center = _sweep_start(bus, motor, center, stop)
