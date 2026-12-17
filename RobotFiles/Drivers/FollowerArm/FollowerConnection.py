@@ -20,6 +20,7 @@ class FollowerConnection:
         self._thread = threading.Thread(target=self._run, name="follower-connection")
 
     def start(self):
+        logger.info("Starting follower arm worker")
         self._thread.start()
 
     def stop(self):
@@ -59,6 +60,7 @@ class FollowerConnection:
                     return
                 guard = CollisionGuard(device, log_dir=self.log_dir)
                 guard.start()
+                logger.info("Waiting for first follower motor reading")
                 while not self._stop.wait(0.05):
                     status = guard.status()
                     if status["state"] == "fault":

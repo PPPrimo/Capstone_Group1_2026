@@ -89,6 +89,7 @@ class Follower(MotorDriver, Robot):
         for cam in self.cameras.values():
             cam.connect()
 
+        logger.info("Configuring follower motors")
         self.configure()
         logger.info(f"{self} connected.")
 

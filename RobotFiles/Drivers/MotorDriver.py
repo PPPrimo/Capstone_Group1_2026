@@ -68,7 +68,9 @@ class MotorDriver:
         expected_ids = {motor.id for motor in motors.values()}
         matches = []
         failures = []
+        logger.info("Scanning serial ports for motor IDs %s", sorted(expected_ids))
         for port in sorted(list_ports.comports(), key=lambda item: item.device):
+            logger.info("Probing motor bus on %s", port.device)
             bus = FeetechMotorsBus(port=port.device, motors=motors)
             try:
                 bus.connect()  # Checks the configured models and firmware.
@@ -110,9 +112,15 @@ class MotorDriver:
         return {f"{motor}.pos": float for motor in self.bus.motors}
 
     def connect(self, *, calibrate=False, stop=None):
+        logger.info("Connecting to motor bus on %s", self.bus.port)
         with self._lock:
             self.bus.connect()
-        if calibrate and not self.is_calibrated:
+        if not calibrate:
+            return
+        logger.info("Checking saved calibration against motor registers")
+        if self.is_calibrated:
+            logger.info("Calibration matches, skipping powered sweep")
+        else:
             from .AutoCalibration import calibrate_connected
 
             print("Missing or mismatched calibration. Starting powered range sweep.", flush=True)
