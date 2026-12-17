@@ -12,6 +12,7 @@ from .FollowerArm.CollisionGuard import k_currentLimit
 
 POLL_S = 0.02
 STALL_S = 0.20
+RELEASE_S = 0.75  # Allow the joint to move away from a loaded stop.
 JITTER = 2  # encoder counts
 TORQUE_CAP = 150  # 15% of the STS3215 torque limit scale
 
@@ -53,9 +54,14 @@ def _seek(bus, motor, start, target, *, returning=False, stop=None):
             furthest = position
         if abs(position - anchor) > JITTER:
             anchor, last_motion = position, now
-        elif now - last_motion >= STALL_S:
-            if returning or abs(position - start) < 32:
-                raise RuntimeError(f"{motor}: blocked before completing travel")
+        near_start = abs(position - start) < 32
+        timeout = RELEASE_S if near_start and (returning or direction > 0) else STALL_S
+        if now - last_motion >= timeout:
+            if returning or near_start:
+                raise RuntimeError(
+                    f"{motor}: blocked before completing travel "
+                    f"(start={start}, position={position}, goal={goal}, current={current:.0f} mA)"
+                )
             return position, True
         # Limit the pending travel even if communication is interrupted.
         pending = (goal - position) * direction
