@@ -9,38 +9,44 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-k_currentLimit = {
-    #all limits were determined through testing and measuring the torques when manually applying resistance to individual joints.
-    "shoulder_pan": 200,
-    "shoulder_lift": 600,
-    "elbow_flex": 850,
-    "wrist_flex": 200,
-    "wrist_roll": 150,
-    "gripper": 400,
-}
+PEAK_MA = 3000
+OVERLOAD_MA = 2000
+OVERLOAD_S = 2.0
+k_currentLimit = dict.fromkeys(
+    ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"),
+    OVERLOAD_MA,
+)
 
 
-#for the follower arm, current limits cause a stop
+class CurrentLimit:
+    """One continuous overload timer per motor, shared policy for calibration and teleop."""
+
+    def __init__(self, limit=OVERLOAD_MA):
+        self.limit = limit
+        self.over_since = None
+
+    def tripped(self, current, now):
+        if current < self.limit:
+            self.over_since = None
+        elif self.over_since is None:
+            self.over_since = now
+        return current >= PEAK_MA or (
+            self.over_since is not None and now - self.over_since >= OVERLOAD_S
+        )
+
+
 class CollisionGuard:
-    #this class is responsible for monitoring the follower arm's current and freezing it if any joint exceeds its limit.
     def __init__(self, follower, current_limit=None, hz=50.0, avg_s=0.25, arm_delay=2.0,
                  resume_speed=40.0, resume_min_s=1.5, resume_back_deg=2.0, max_failures=10,
                  log_dir=None):
         self.follower = follower
 
-        #we pass in none in the case where we might need to put custom values depending on the case
-        if current_limit is None:
-            current_limit = k_currentLimit
-        self.k_currentLimit = dict(current_limit)
-
-        # assigns the motors to a list so we can iterate through them in order to assign the current limits to each joint.
-        # This is important because we need to know which joint is over-torqued and needs to be frozen.
-        self.motors = []
-        for m in self.k_currentLimit:
-            self.motors.append(m)
+        self.k_currentLimit = dict(k_currentLimit if current_limit is None else current_limit)
+        self.motors = list(self.k_currentLimit)
+        self.monitors = {m: CurrentLimit(limit) for m, limit in self.k_currentLimit.items()}
 
         self.period = 1.0 / hz                  # seconds between ticks
-        self.arm_delay = arm_delay              # no tripping in the first seconds after start
+        self.arm_delay = arm_delay              # status only, current monitoring starts immediately
         self.resume_speed = resume_speed        # peak glide speed, deg/s
         self.resume_min_s = resume_min_s        # shortest glide, s
         self.resume_back_deg = resume_back_deg  # how far past the stop the leader must back off
@@ -264,7 +270,7 @@ class CollisionGuard:
             if self._tripped is None or self._applied_goal is self._c_holdPos:
                 self._reset = False
 
-        # rolling average for each joints current
+        # Keep the rolling average for CSV logs. Trip on individual samples and elapsed time.
         m_currentAvg = {}
         for m in self.motors:
             self.history[m].append(m_motorCurrent[m])
@@ -290,34 +296,18 @@ class CollisionGuard:
                 if a >= 1.0:
                     self._glide_from = None
 
-        # is it over torqued if sso than trip it and freeze follower arm.
-        if self._tripped is None:
-            if t > self.arm_delay:
-                # Find the joint furthest over its limit, measured as a fraction of that limit.
-                worst = None
-                worst_ratio = 1.0
-                for m in self.motors:
-                    ratio = m_currentAvg[m] / self.k_currentLimit[m]
-                    if ratio > worst_ratio:
-                        worst = m
-                        worst_ratio = ratio
-
-                if worst is not None:
-                    m = worst
-                    self._tripped = m
-                    self._c_holdPos = dict(m_followerPos)
-                    # Use the goal actually written to estimate which way the motor was pushing.
-                    last_goal = self._applied_goal if self._applied_goal is not None else c_followerPos
-                    if last_goal[m] - m_followerPos[m] >= 0:
-                        self._trip_sign = 1
-                    else:
-                        self._trip_sign = -1
-                    self._glide_from = None
-                    logger.warning("COLLISION on %s: %.0f mA avg > %.0f - follower frozen",
-                                   m, m_currentAvg[m], self.k_currentLimit[m])
-                    with self._lock:
-                        self._status["trips"] = self._status["trips"] + 1
-        else:
+        trips = [m for m in self.motors if self.monitors[m].tripped(m_motorCurrent[m], t)]
+        if self._tripped is None and trips:
+            m = max(trips, key=m_motorCurrent.get)
+            self._tripped = m
+            self._c_holdPos = dict(m_followerPos)
+            last_goal = self._applied_goal if self._applied_goal is not None else c_followerPos
+            self._trip_sign = 1 if last_goal[m] >= m_followerPos[m] else -1
+            self._glide_from = None
+            logger.warning("COLLISION on %s: %.0f mA - follower frozen", m, m_motorCurrent[m])
+            with self._lock:
+                self._status["trips"] += 1
+        elif self._tripped is not None and not trips:
             back_off = self._back_off(m_leaderPos)
             if self._applied_goal is self._c_holdPos and (manual or back_off < 0):
                 if manual:

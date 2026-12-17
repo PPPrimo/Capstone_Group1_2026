@@ -1,13 +1,14 @@
 """Supervised STS3215 range discovery with the arm centered and supported."""
 
 import time
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from lerobot.motors import MotorCalibration
 from lerobot.motors.feetech import OperatingMode
 
-from .FollowerArm.CollisionGuard import k_currentLimit
+from .FollowerArm.CollisionGuard import CurrentLimit
 
 
 POLL_S = 0.02
@@ -32,12 +33,12 @@ def _set_torque_limit(bus, motor, limit):
         raise RuntimeError(f"{motor}: cannot verify torque limit {limit}")
 
 
-def _seek(bus, motor, start, target, *, returning=False, stop=None):
+def _seek(bus, motor, start, target, *, returning=False, stop=None, monitor=None):
     """Advance a bounded position goal. Return (observed endpoint, stalled)."""
     direction = 1 if target > start else -1
     goal = anchor = previous = furthest = start
     began = last_motion = last_sample = time.monotonic()
-    limit = k_currentLimit[motor]
+    monitor = monitor or CurrentLimit()
     if returning:
         # Replace the old goal before raising torque so it cannot push harder into the stop.
         _check_cancel(stop)
@@ -57,7 +58,7 @@ def _seek(bus, motor, start, target, *, returning=False, stop=None):
         if not 0 <= position <= 4095 or abs(position - previous) > 80:
             raise RuntimeError(f"{motor}: unexpected position change")
         previous = position
-        if current >= limit:
+        if monitor.tripped(current, now):
             raise RuntimeError(f"{motor}: current ceiling reached ({current:.0f} mA)")
         if abs(position - target) <= JITTER:
             if returning:
@@ -89,16 +90,16 @@ def _seek(bus, motor, start, target, *, returning=False, stop=None):
         time.sleep(POLL_S)
 
 
-def _sweep_start(bus, motor, center, stop):
+def _sweep_start(motor, center, seek):
     """Probe both directions before committing to a full sweep."""
     for direction in (-1, 1):
-        pos, stalled = _seek(bus, motor, center, center + direction * 16, stop=stop)
+        pos, stalled = seek(center, center + direction * 16)
         if stalled:
             target = pos - direction * EDGE_BACKOFF
             print(f"{motor}: starting at {pos}, backing off 10 degrees to {target}", flush=True)
-            _seek(bus, motor, pos, target, returning=True, stop=stop)
+            seek(pos, target, returning=True)
             return target
-        _seek(bus, motor, pos, center, returning=True, stop=stop)
+        seek(pos, center, returning=True)
     return center
 
 
@@ -119,13 +120,14 @@ def _measure(bus, motor, stop=None, *, offsets=None):
         _set_torque_limit(bus, motor, cap)
         _check_cancel(stop)
         bus.enable_torque(motor)
-        center = _sweep_start(bus, motor, center, stop)
-        low, low_stop = _seek(bus, motor, center, 0, stop=stop)
+        seek = partial(_seek, bus, motor, stop=stop, monitor=CurrentLimit())
+        center = _sweep_start(motor, center, seek)
+        low, low_stop = seek(center, 0)
         print(f"{motor}: minimum {low}, returning to {center}", flush=True)
-        _seek(bus, motor, low, center, returning=True, stop=stop)
-        high, high_stop = _seek(bus, motor, center, 4095, stop=stop)
+        seek(low, center, returning=True)
+        high, high_stop = seek(center, 4095)
         print(f"{motor}: maximum {high}, returning to {center}", flush=True)
-        _seek(bus, motor, high, center, returning=True, stop=stop)
+        seek(high, center, returning=True)
         if high - low < 64:
             raise RuntimeError(f"{motor}: blocked before completing travel in either direction")
         if low_stop == high_stop:
@@ -134,7 +136,7 @@ def _measure(bus, motor, stop=None, *, offsets=None):
         # Only one encoder edge was reached. Recenter inside the measured arc once.
         if offsets is None:
             raise RuntimeError(f"{motor}: incomplete range after centering")
-        _seek(bus, motor, center, (low + high) // 2, returning=True, stop=stop)
+        seek(center, (low + high) // 2, returning=True)
     finally:
         bus.disable_torque(motor, num_retry=3)
         bus.write("Goal_Velocity", motor, saved["Goal_Velocity"], normalize=False)
