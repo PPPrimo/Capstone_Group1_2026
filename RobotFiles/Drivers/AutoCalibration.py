@@ -30,7 +30,6 @@ def _seek(bus, motor, start, target, *, returning=False, stop=None):
     direction = 1 if target > start else -1
     goal = anchor = previous = furthest = start
     began = last_motion = last_sample = time.monotonic()
-    stationary_since = None
     limit = k_currentLimit[motor]
     while True:
         _check_cancel(stop)
@@ -54,20 +53,12 @@ def _seek(bus, motor, start, target, *, returning=False, stop=None):
             furthest = position
         if abs(position - anchor) > JITTER:
             anchor, last_motion = position, now
-            stationary_since = None
-        # Count stillness only while a movement command remains outstanding.
-        pending = (goal - position) * direction
-        if pending <= JITTER:
-            stationary_since = None
-        elif stationary_since is None:
-            stationary_since = now
-        elif now - stationary_since >= STALL_S:
+        elif now - last_motion >= STALL_S:
             if returning or abs(position - start) < 32:
                 raise RuntimeError(f"{motor}: blocked before completing travel")
             return position, True
-        if now - last_motion > 0.8:
-            raise RuntimeError(f"{motor}: no progress without a confirmed stop")
         # Limit the pending travel even if communication is interrupted.
+        pending = (goal - position) * direction
         step = min(4, (target - goal) * direction, 32 - pending)
         if step > 0:
             goal += direction * step
