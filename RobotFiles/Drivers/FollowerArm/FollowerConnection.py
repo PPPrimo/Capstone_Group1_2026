@@ -54,7 +54,7 @@ class FollowerConnection:
                 device = Follower(self.config)  # auto port discovery happens here
                 if self._stop.is_set():
                     return
-                device.connect()
+                device.connect(stop=self._stop)
                 if self._stop.is_set():
                     return
                 guard = CollisionGuard(device, log_dir=self.log_dir)

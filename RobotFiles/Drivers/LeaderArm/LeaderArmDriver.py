@@ -59,12 +59,10 @@ class Leader(MotorDriver, Teleoperator):
 
     @check_if_already_connected
     def connect(self, calibrate: bool = True) -> None:
+        """Start with the arm centered and supported. Mismatches trigger powered motion."""
         super().connect()
-        if not self.is_calibrated and calibrate:
-            logger.info(
-                "Mismatch between calibration values in the motor and the calibration file or no calibration file found"
-            )
-            self.calibrate()
+        if calibrate:
+            self._calibrate_if_needed()
 
         self.configure()
         logger.info(f"{self} connected.")

@@ -1,7 +1,8 @@
 
 
 from RobotFiles.Drivers.FollowerArm import FollowerRobotConfig
-from RobotFiles.Drivers.FollowerArm.CollisionGuard import make_lead_state
+from RobotFiles.Drivers.AutoCalibration import calibrate_ranges
+from RobotFiles.Drivers.FollowerArm import Follower
 from RobotFiles.Drivers.FollowerArm.FollowerConnection import FollowerConnection
 from RobotFiles.Drivers.LeaderArm import LeaderTeleopConfig, Leader
 from RobotFiles.Drivers.LeaderArm.LeaderLock import LeaderLock
@@ -143,8 +144,7 @@ async def lock_loop(teleop_device, lock, latest):
             status = {}
         latest["lead_state"] = None
         try:
-            positions = teleop_device.get_position()
-            latest["lead_state"] = make_lead_state(positions)
+            positions, latest["lead_state"] = teleop_device.position_sample()
             lock.update(status, positions, teleop_device.get_current())
         except Exception as error:  # a bus hiccup must not stop teleop
             logger.warning("Leader lock update failed: %s", error)
@@ -243,24 +243,32 @@ def load_api_key():
 def main():
     ### Input
     parser = argparse.ArgumentParser(description="Connect a robot arm using automatic serial-port detection.")
-    parser.add_argument("--robot-name", required=True, help="Robot name used for server routing")
-    parser.add_argument("--robot-role", required=True, help="Robot role, e.g. Base")
+    parser.add_argument("--robot-name", help="Robot name used for server routing")
+    parser.add_argument("--robot-role", help="Robot role, e.g. Base")
+    parser.add_argument("--auto-calibrate", action="store_true",
+                        help="Run supervised powered range calibration offline and exit")
     parser.add_argument("--type", choices=("Follower", "Leader"), required=True, help="Arm type")
     parser.add_argument("--port", default="auto", help="Serial port of the arm, e.g. COM6 or /dev/ttyACM0 (default: auto-detect)")
     parser.add_argument("--guard-log", action="store_true", help="Follower: write a collision-guard CSV to local_logs/")
     parser.add_argument("--lock-torque", type=float, default=50, help="Leader: holding strength while the robot is stopped, %% of max (default 50)")
     args = parser.parse_args()
+    if not args.auto_calibrate and not (args.robot_name and args.robot_role):
+        parser.error("--robot-name and --robot-role are required for teleoperation")
     teleop_device = None
     arm = None
     lock = None
     try:
-        api_key = load_api_key()
+        if not args.auto_calibrate:
+            api_key = load_api_key()
         if args.type == "Follower":
             teleop_config = FollowerRobotConfig(
                 port=args.port,
                 id="PrimoFollower",
                 calibration_dir=Path("RobotFiles/calibration/follower")
             )
+            if args.auto_calibrate:
+                calibrate_ranges(Follower(teleop_config))
+                return
             guard_log_dir = WORKSPACE_DIR / "local_logs" if args.guard_log else None
             arm = FollowerConnection(teleop_config, log_dir=guard_log_dir)
             arm.start()
@@ -272,6 +280,9 @@ def main():
                 id="PrimoLeader",
                 calibration_dir=Path("RobotFiles/calibration/leader")
             )
+            if args.auto_calibrate:
+                calibrate_ranges(Leader(teleop_config))
+                return
             teleop_device = Leader(teleop_config)
             teleop_device.connect()
             lock = LeaderLock(teleop_device, torque_pct=args.lock_torque).start()

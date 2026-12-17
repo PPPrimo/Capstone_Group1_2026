@@ -20,10 +20,6 @@ k_currentLimit = {
 }
 
 
-def make_lead_state(positions):
-    return {"motors": {motor: {"position": position} for motor, position in positions.items()}}
-
-
 #for the follower arm, current limits cause a stop
 class CollisionGuard:
     #this class is responsible for monitoring the follower arm's current and freezing it if any joint exceeds its limit.
@@ -151,9 +147,8 @@ class CollisionGuard:
                 self._pending_leader_state = None
             if leader_state is not None:
                 try:
-                    motors = leader_state["motors"]
-                    self.set_target({motor: motors[motor]["position"] for motor in self.motors})
-                except (KeyError, TypeError):
+                    self.set_target(self.follower.decode_positions(leader_state))
+                except (KeyError, TypeError, ValueError):
                     logger.warning("Ignoring incomplete or invalid leader state")
 
             with self._motion_lock:
@@ -248,9 +243,8 @@ class CollisionGuard:
 
     def _tick(self, t):
         # read the followers data
-        m_followerPos = self.follower.get_position()
+        m_followerPos, lead_state = self.follower.position_sample()
         m_motorCurrent = self.follower.get_current()
-        lead_state = make_lead_state(m_followerPos)
 
         # changing the data that is shared with other threads, so we need to lock it to avoid race conditions
         with self._lock:

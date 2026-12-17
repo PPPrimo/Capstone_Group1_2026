@@ -82,18 +82,11 @@ class Follower(MotorDriver, Robot):
         return self.bus.is_connected and all(cam.is_connected for cam in self.cameras.values())
 
     @check_if_already_connected
-    def connect(self, calibrate: bool = True) -> None:
-        """
-        We assume that at connection time, arm is in a rest position,
-        and torque can be safely disabled to run calibration.
-        """
-
+    def connect(self, calibrate: bool = True, *, stop=None) -> None:
+        """Start with the arm centered and supported. Mismatches trigger powered motion."""
         super().connect()
-        if not self.is_calibrated and calibrate:
-            logger.info(
-                "Mismatch between calibration values in the motor and the calibration file or no calibration file found"
-            )
-            self.calibrate()
+        if calibrate:
+            self._calibrate_if_needed(stop)
 
         for cam in self.cameras.values():
             cam.connect()

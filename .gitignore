@@ -19,6 +19,7 @@
 /WebRepo/server/.htpasswd
 /WebRepo/server/nginx/
 !/WebRepo/server/nginx/conf
+note.txt
 # Optional: common Python/OS noise (kept minimal)
 __pycache__/
 *.py[cod]

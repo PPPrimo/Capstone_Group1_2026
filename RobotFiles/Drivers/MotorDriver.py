@@ -84,6 +84,14 @@ class MotorDriver:
         with self._lock:
             self.bus.connect()
 
+    def _calibrate_if_needed(self, stop=None):
+        if self.is_calibrated:
+            return
+        from .AutoCalibration import calibrate_connected
+
+        print("Missing or mismatched calibration. Starting powered range sweep.", flush=True)
+        calibrate_connected(self, stop)
+
     @check_if_not_connected
     def disconnect(self, disable_torque=True):
         with self._lock:
@@ -96,6 +104,39 @@ class MotorDriver:
 
     def get_position(self):
         return self._read("Present_Position")
+
+    def _local_positions(self, raw):
+        # Use the same degrees/gripper units as LeRobot's normalized sync_read.
+        motors = self.bus.motors
+        values = self.bus._normalize({motors[name].id: value for name, value in raw.items()})
+        return {name: values[motors[name].id] for name in raw}
+
+    @check_if_not_connected
+    def position_sample(self):
+        """Read once for the local guard and the calibrated percentage packet."""
+        with self._lock:
+            raw = self.bus.sync_read("Present_Position", normalize=False, num_retry=self.num_read_retries)
+        motors = {}
+        for name, value in raw.items():
+            cal = self.bus.calibration[name]
+            span = cal.range_max - cal.range_min
+            if span <= 0:
+                raise ValueError(f"Invalid calibration range for {name}")
+            offset = min(span, max(0, value - cal.range_min))
+            # Round to the nearest basis point (0.01%), including half-up ties.
+            motors[name] = {"position_bp": (offset * 10000 + span // 2) // span}
+        return self._local_positions(raw), {"motors": motors}
+
+    def decode_positions(self, state):
+        """Map the leader's basis points onto this arm's calibrated encoder range."""
+        raw = {}
+        for name in self.bus.motors:
+            bp = state["motors"][name]["position_bp"]
+            if type(bp) is not int or not 0 <= bp <= 10000:
+                raise ValueError(f"Invalid position for {name}")
+            cal = self.bus.calibration[name]
+            raw[name] = bp / 10000 * (cal.range_max - cal.range_min) + cal.range_min
+        return self._local_positions(raw)
 
     def get_velocity(self):
         """Read every motor's velocity in native Feetech register units."""

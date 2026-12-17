@@ -20,35 +20,22 @@ stop_event = threading.Event()
 
 def get_all_states(device):
     """Read position, velocity, and current in milliamps for every motor on the bus."""
-    positions = device.get_position()
+    positions, state = device.position_sample()
     velocities = device.get_velocity()
     currents = device.get_current()
-    return {
-        "timestamp": time.time(),
-        "motors": {
-            motor: {
-                "position": positions[motor],
-                "velocity": velocities[motor],
-                "current": currents[motor],
-            }
-            for motor in positions
-        },
-    }
+    state["timestamp"] = time.time()
+    for motor, data in state["motors"].items():
+        data.update(velocity=velocities[motor], current=currents[motor])
+    return positions, currents, state
 
 
 def run_leader_local(device, guard, lock):
     global leader_state
     while not stop_event.is_set():
-        state = get_all_states(device)
+        m_leaderPos, m_motorCurrent, state = get_all_states(device)
         with leader_state_lock:
             leader_state = state
         # Mirror a follower stop on the leader: lock every joint but the tripped one.
-        # Pull the leader's angles and currents out of the reading we just took (no extra bus reads).
-        m_leaderPos = {}
-        m_motorCurrent = {}
-        for motor, data in state["motors"].items():
-            m_leaderPos[motor] = data["position"]
-            m_motorCurrent[motor] = data["current"]
         try:
             lock.update(guard.status(), m_leaderPos, m_motorCurrent)
         except Exception as exc:  # a failed lock write must not stop teleop; the follower guard still holds
@@ -62,10 +49,7 @@ def run_follower_local(guard):
         with leader_state_lock:
             state = leader_state
         if state is not None:
-            m_leaderPos = {}
-            for motor, data in state["motors"].items():
-                m_leaderPos[motor] = data["position"]
-            guard.set_target(m_leaderPos)
+            guard.submit_leader_state(state)
         time.sleep(1 / k_readFreq)
 
 

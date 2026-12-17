@@ -39,15 +39,18 @@ export class SerialLeader {
 
     async getPositions() {
         const positions = {};
+        const motors = {};
         for (let index = 0; index < MOTOR_NAMES.length; index++) {
             const raw = word(await this.request(index + 1, 2, [56, 2], 2));
             const value = raw & 0x8000 ? -(raw & 0x7fff) : raw;
             const { min, max } = this.ranges[index];
+            const offset = Math.min(max, Math.max(min, value)) - min;
+            motors[MOTOR_NAMES[index]] = { position_bp: Math.round(offset * 10000 / (max - min)) };
             positions[MOTOR_NAMES[index]] = index === 5
-                ? (Math.min(max, Math.max(min, value)) - min) * 100 / (max - min)
+                ? offset * 100 / (max - min)
                 : (value - (min + max) / 2) * 360 / 4095;
         }
-        return positions;
+        return { positions, leadState: { motors } };
     }
 
     async request(id, instruction, parameters, size = 0) {
@@ -136,11 +139,9 @@ export function initSerialLeader(onConnected) {
         try {
             await lock.start();
             while (leader === device) {
-                const positions = await device.getPositions();
+                const { positions, leadState } = await device.getPositions();
                 if (leader !== device) break;
-                window.liveWebRTC.sendControl({
-                    leadState: { motors: Object.fromEntries(Object.entries(positions).map(([motor, position]) => [motor, { position }])) }
-                });
+                window.liveWebRTC.sendControl({ leadState });
                 try {
                     await lock.update(window.liveWebRTC.guardStatus(), positions);
                 } catch (error) {
