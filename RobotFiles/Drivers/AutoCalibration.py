@@ -14,6 +14,7 @@ POLL_S = 0.02
 STALL_S = 0.20
 RELEASE_S = 0.75  # Allow the joint to move away from a loaded stop.
 JITTER = 2  # encoder counts
+EDGE_BACKOFF = round(10 * 4095 / 360)  # 10 degrees
 TORQUE_CAP = 150  # 15% of the STS3215 torque limit scale
 
 
@@ -33,7 +34,7 @@ def _seek(bus, motor, start, target, *, returning=False, stop=None):
     began = last_motion = last_sample = time.monotonic()
     limit = k_currentLimit[motor]
     if returning:
-        # Only command a full target on a path we have already traversed.
+        # Use the configured servo speed for returns and the edge backoff.
         _check_cancel(stop)
         goal = target
         bus.write("Goal_Position", motor, goal, normalize=False)
@@ -78,6 +79,19 @@ def _seek(bus, motor, start, target, *, returning=False, stop=None):
         time.sleep(POLL_S)
 
 
+def _sweep_start(bus, motor, center, stop):
+    """Probe both directions before committing to a full sweep."""
+    for direction in (-1, 1):
+        pos, stalled = _seek(bus, motor, center, center + direction * 16, stop=stop)
+        if stalled:
+            target = pos - direction * EDGE_BACKOFF
+            print(f"{motor}: starting at {pos}, backing off 10 degrees to {target}", flush=True)
+            _seek(bus, motor, pos, target, returning=True, stop=stop)
+            return target
+        _seek(bus, motor, pos, center, returning=True, stop=stop)
+    return center
+
+
 def _measure(bus, motor, stop=None, *, offsets=None):
     saved = {key: bus.read(key, motor, normalize=False)
              for key in ("Operating_Mode", "Torque_Limit", "Goal_Velocity")}
@@ -97,6 +111,7 @@ def _measure(bus, motor, stop=None, *, offsets=None):
             raise RuntimeError(f"{motor}: cannot verify torque cap")
         _check_cancel(stop)
         bus.enable_torque(motor)
+        center = _sweep_start(bus, motor, center, stop)
         low, low_stop = _seek(bus, motor, center, 0, stop=stop)
         print(f"{motor}: minimum {low}, returning to {center}", flush=True)
         _seek(bus, motor, low, center, returning=True, stop=stop)
