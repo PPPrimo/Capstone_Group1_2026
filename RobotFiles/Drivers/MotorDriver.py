@@ -24,7 +24,7 @@ class MotorDriver:
 
     @staticmethod
     def find_port(motors):
-        """Find the unique port whose bus handshake matches the expected motors.
+        """Find the unique port with exactly the configured motor IDs and models.
 
         Probing does not change motor settings or disable torque. Identical arms
         cannot be distinguished by their motor IDs/models; specify a port when
@@ -33,12 +33,24 @@ class MotorDriver:
         if not motors:
             raise ValueError("At least one motor must be defined for port discovery")
 
+        expected_ids = {motor.id for motor in motors.values()}
         matches = []
         failures = []
         for port in sorted(list_ports.comports(), key=lambda item: item.device):
             bus = FeetechMotorsBus(port=port.device, motors=motors)
             try:
-                bus.connect()
+                bus.connect()  # Checks the configured models and firmware.
+                # The handshake only pings configured IDs. Discover every responder.
+                detected = bus.broadcast_ping(raise_on_error=True)
+                if not detected:
+                    raise ConnectionError("No motor IDs returned by broadcast ping")
+                found_ids = set(detected)
+                if found_ids != expected_ids:
+                    raise RuntimeError(
+                        f"Detected motor IDs {sorted(found_ids)}, "
+                        f"unexpected IDs {sorted(found_ids - expected_ids)}, "
+                        f"missing IDs {sorted(expected_ids - found_ids)}"
+                    )
             except (OSError, RuntimeError) as exc:
                 failures.append(f"{port.device}: {exc}")
             else:
@@ -52,6 +64,8 @@ class MotorDriver:
             details = "; ".join(failures) or "No serial ports were detected."
             raise ConnectionError(f"No serial port matched the configured motors. {details}")
 
+        if len(matches) > 1:
+            raise RuntimeError(f"Multiple matching buses: {', '.join(matches)}. Specify --port.")
         return matches[0]
 
     @property
