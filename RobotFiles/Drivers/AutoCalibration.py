@@ -13,6 +13,7 @@ from .FollowerArm.CollisionGuard import CurrentLimit
 
 POLL_S = 0.02
 STALL_S = 1.0  # Continuous stillness during sweeps, returns and edge backoff.
+SWEEP_SPEED = 150  # signed raw Goal_Velocity
 JITTER = 2  # encoder counts
 EDGE_BACKOFF = round(10 * 4095 / 360)  # 10 degrees
 SWEEP_CAP = 150  # 15% while probing for mechanical stops
@@ -35,60 +36,58 @@ def _set_torque_limit(bus, motor, limit):
 
 
 def _seek(bus, motor, start, target, *, returning=False, stop=None, monitor=None):
-    """Advance a bounded position goal. Return (observed endpoint, stalled)."""
+    """Run at signed speed until the target is crossed or encoder progress stops."""
     direction = 1 if target > start else -1
-    goal = anchor = previous = furthest = start
-    began = last_motion = last_sample = time.monotonic()
+    _check_cancel(stop)
     monitor = monitor or CurrentLimit()
     if returning:
-        # Replace the old goal before raising torque so it cannot push harder into the stop.
-        _check_cancel(stop)
         sweep_limit = bus.read("Torque_Limit", motor, normalize=False)
         maximum = bus.read("Max_Torque_Limit", motor, normalize=False)
-        goal = target
-        bus.write("Goal_Position", motor, goal, normalize=False)
         _set_torque_limit(bus, motor, min(RETURN_CAP, maximum))
-    while True:
-        _check_cancel(stop)
-        position = bus.read("Present_Position", motor, normalize=False)
-        current = (bus.read("Present_Current", motor, normalize=False) & 0x7FFF) * 6.5
-        now = time.monotonic()
-        if now - last_sample > 0.15 or now - began > 45:
-            raise TimeoutError(f"{motor}: sweep or feedback timeout")
-        last_sample = now
-        if not 0 <= position <= 4095 or abs(position - previous) > 80:
-            raise RuntimeError(f"{motor}: unexpected position change")
-        previous = position
-        if monitor.tripped(current, now):
-            raise RuntimeError(f"{motor}: current ceiling reached ({current:.0f} mA)")
-        if abs(position - target) <= JITTER:
-            if returning:
-                _set_torque_limit(bus, motor, sweep_limit)
-            return position, False
-        progress = (position - furthest) * direction
-        if progress < -8:
-            raise RuntimeError(f"{motor}: moved opposite to command")
-        if progress > 0:
-            furthest = position
-        if abs(position - anchor) > JITTER:
-            anchor, last_motion = position, now
-        if now - last_motion >= STALL_S:
-            if returning:
-                actual_goal = bus.read("Goal_Position", motor, normalize=False)
-                enabled = bus.read("Torque_Enable", motor, normalize=False)
-                raise RuntimeError(
-                    f"{motor}: blocked before completing travel "
-                    f"(start={start}, position={position}, goal={goal}, servo_goal={actual_goal}, "
-                    f"torque_enabled={enabled}, current={current:.0f} mA)"
-                )
-            return position, True
-        if not returning:
-            pending = (goal - position) * direction
-            step = min(4, (target - goal) * direction, 32 - pending)
-            if step > 0:
-                goal += direction * step
-                bus.write("Goal_Position", motor, goal, normalize=False)
-        time.sleep(POLL_S)
+
+    # Track position across the 4095/0 transition, including coast after a stop.
+    position = previous = anchor = start
+    began = last_motion = last_sample = time.monotonic()
+    moving = False
+    try:
+        while True:
+            _check_cancel(stop)
+            raw = bus.read("Present_Position", motor, normalize=False)
+            current = (bus.read("Present_Current", motor, normalize=False) & 0x7FFF) * 6.5
+            now = time.monotonic()
+            if now - last_sample > 0.15 or now - began > 45:
+                raise TimeoutError(f"{motor}: sweep or feedback timeout")
+            last_sample = now
+            if monitor.tripped(current, now):
+                raise RuntimeError(f"{motor}: current ceiling reached ({current:.0f} mA)")
+
+            delta = (raw - previous + 2048) % 4096 - 2048
+            if abs(delta) > 80:
+                raise RuntimeError(f"{motor}: unexpected position change")
+            previous = raw
+            position += delta
+            if (target - position) * direction <= JITTER:
+                return min(4095, max(0, position)), False
+
+            progress = (position - anchor) * direction
+            if progress < -8:
+                raise RuntimeError(f"{motor}: moved opposite to command")
+            if progress > JITTER:
+                anchor, last_motion = position, now
+            elif now - last_motion >= STALL_S:
+                if returning:
+                    raise RuntimeError(f"{motor}: blocked before completing travel "
+                                       f"(position={position}, target={target})")
+                return position, True
+
+            if not moving:
+                bus.write("Goal_Velocity", motor, direction * SWEEP_SPEED, normalize=False)
+                moving = True
+            time.sleep(POLL_S)
+    finally:
+        bus.write("Goal_Velocity", motor, 0, normalize=False, num_retry=3)
+        if returning:
+            _set_torque_limit(bus, motor, sweep_limit)
 
 
 def _sweep_start(motor, center, seek):
@@ -114,10 +113,10 @@ def _measure(bus, motor, stop=None, *, offsets=None):
         raise RuntimeError(f"{motor}: moved after centering")
     cap = min(SWEEP_CAP, saved["Torque_Limit"], bus.read("Max_Torque_Limit", motor, normalize=False))
     try:
-        bus.write("Goal_Position", motor, center, normalize=False)
-        bus.write("Goal_Velocity", motor, 200, normalize=False)
-        if bus.read("Goal_Velocity", motor, normalize=False) != 200:
-            raise RuntimeError(f"{motor}: cannot verify return speed")
+        bus.write("Goal_Velocity", motor, 0, normalize=False)
+        bus.write("Operating_Mode", motor, OperatingMode.VELOCITY.value, normalize=False)
+        if bus.read("Operating_Mode", motor, normalize=False) != OperatingMode.VELOCITY.value:
+            raise CalibrationError(f"{motor}: velocity mode unavailable")
         _set_torque_limit(bus, motor, cap)
         _check_cancel(stop)
         bus.enable_torque(motor)
@@ -140,6 +139,11 @@ def _measure(bus, motor, stop=None, *, offsets=None):
         seek(center, (low + high) // 2, returning=True)
     finally:
         bus.disable_torque(motor, num_retry=3)
+        bus.write("Operating_Mode", motor, saved["Operating_Mode"], normalize=False)
+        if bus.read("Operating_Mode", motor, normalize=False) != OperatingMode.POSITION.value:
+            raise CalibrationError(f"{motor}: position mode not restored")
+        position = bus.read("Present_Position", motor, normalize=False)
+        bus.write("Goal_Position", motor, position, normalize=False)
         bus.write("Goal_Velocity", motor, saved["Goal_Velocity"], normalize=False)
         bus.write("Torque_Limit", motor, saved["Torque_Limit"], normalize=False)
 
