@@ -16,6 +16,7 @@ STALL_S = 1.0  # Continuous stillness during sweeps, returns and edge backoff.
 JITTER = 2  # encoder counts
 EDGE_BACKOFF = round(10 * 4095 / 360)  # 10 degrees
 SWEEP_CAP = 150  # 15% while probing for mechanical stops
+RETURN_CAP = 800  # 80% for backoff and return moves
 
 
 class CalibrationError(Exception):
@@ -46,7 +47,7 @@ def _seek(bus, motor, start, target, *, returning=False, stop=None, monitor=None
         maximum = bus.read("Max_Torque_Limit", motor, normalize=False)
         goal = target
         bus.write("Goal_Position", motor, goal, normalize=False)
-        _set_torque_limit(bus, motor, maximum)
+        _set_torque_limit(bus, motor, min(RETURN_CAP, maximum))
     while True:
         _check_cancel(stop)
         position = bus.read("Present_Position", motor, normalize=False)
