@@ -1,8 +1,9 @@
 """Supervised STS3215 range discovery with the arm centered and supported."""
 
 import time
-from functools import partial
+from collections import deque
 from pathlib import Path
+from statistics import median
 from tempfile import TemporaryDirectory
 
 from lerobot.motors import MotorCalibration
@@ -14,12 +15,10 @@ from .MotorDriver import encoder_position
 
 TURN = 4096
 POLL_S = 0.02
-STALL_S = 1.0  # Continuous stillness during sweeps, returns and edge backoff.
+STALL_S = 1.0  # Continuous stillness at either end of a sweep.
 SWEEP_SPEED = 150  # signed raw Goal_Velocity
 JITTER = 2  # encoder counts
-EDGE_BACKOFF = round(10 * TURN / 360)  # 10 degrees
 SWEEP_CAP = 150  # 15% while probing for mechanical stops
-RETURN_CAP = 800  # 80% for backoff and return moves
 
 
 class CalibrationError(Exception):
@@ -42,21 +41,15 @@ def _signed_ticks(delta):
     return (delta + TURN // 2) % TURN - TURN // 2
 
 
-def _seek(bus, motor, start, target, *, returning=False, stop=None, monitor=None, tolerance=JITTER):
-    """Run at signed speed until the target is crossed or encoder progress stops."""
-    direction = 1 if target > start else -1
+def _sweep(bus, motor, start, speed, monitor, stop):
+    """Return the unwrapped endpoint, or None after one continuous revolution."""
     _check_cancel(stop)
-    monitor = monitor or CurrentLimit()
-    if returning:
-        sweep_limit = bus.read("Torque_Limit", motor, normalize=False)
-        maximum = bus.read("Max_Torque_Limit", motor, normalize=False)
-        _set_torque_limit(bus, motor, min(RETURN_CAP, maximum))
-
-    # Track position across the 4095/0 transition, including coast after a stop.
-    position = previous = anchor = start
+    position = previous = start
+    low = high = start
+    recent = deque(maxlen=6)
     began = last_motion = last_sample = time.monotonic()
-    moving = False
     try:
+        bus.write("Goal_Velocity", motor, speed, normalize=False)
         while True:
             _check_cancel(stop)
             raw = bus.read("Present_Position", motor, normalize=False)
@@ -70,47 +63,23 @@ def _seek(bus, motor, start, target, *, returning=False, stop=None, monitor=None
 
             delta = _signed_ticks(raw - previous)
             if abs(delta) > 80:
-                raise RuntimeError(
-                    f"{motor}: unexpected position change (previous={previous}, raw={raw}, "
-                    f"delta={delta}, speed_commanded={moving}, target={target})"
-                )
+                raise RuntimeError(f"{motor}: unexpected position change ({previous} to {raw})")
             previous = raw
             position += delta
-            if (target - position) * direction <= tolerance:
-                return position, False
+            recent.append(position)
+            if abs(position - start) >= TURN:
+                return None
 
-            progress = (position - anchor) * direction
-            if progress < -8:
-                raise RuntimeError(f"{motor}: moved opposite to command")
-            if progress > JITTER:
-                anchor, last_motion = position, now
+            # Ignore a band of ±2 counts. Motion in either direction restarts the timer.
+            low, high = min(low, position), max(high, position)
+            if high - low > 2 * JITTER:
+                low = high = position
+                last_motion = now
             elif now - last_motion >= STALL_S:
-                if returning:
-                    raise RuntimeError(f"{motor}: blocked before completing travel "
-                                       f"(position={position}, target={target})")
-                return position, True
-
-            if not moving:
-                bus.write("Goal_Velocity", motor, direction * SWEEP_SPEED, normalize=False)
-                moving = True
+                return round(median(recent))
             time.sleep(POLL_S)
     finally:
         bus.write("Goal_Velocity", motor, 0, normalize=False, num_retry=3)
-        if returning:
-            _set_torque_limit(bus, motor, sweep_limit)
-
-
-def _sweep_start(motor, center, seek):
-    """Probe both directions before committing to a full sweep."""
-    for direction in (-1, 1):
-        pos, stalled = seek(center, center + direction * 16)
-        if stalled:
-            target = pos - direction * EDGE_BACKOFF
-            print(f"{motor}: starting at {pos}, backing off 10 degrees to {target}", flush=True)
-            seek(pos, target, returning=True)
-            return target
-        seek(pos, center, returning=True)
-    return center
 
 
 def _measure(bus, motor, stop=None):
@@ -133,20 +102,13 @@ def _measure(bus, motor, stop=None):
         _set_torque_limit(bus, motor, cap)
         _check_cancel(stop)
         bus.enable_torque(motor)
-        seek = partial(_seek, bus, motor, stop=stop, monitor=CurrentLimit())
-        center = _sweep_start(motor, center, seek)
-        # Keep both endpoints in the same unwrapped coordinates. Return moves
-        # and initial probes contribute nothing to the measured span.
-        low, low_stop = seek(center, center - TURN, tolerance=0)
-        print(f"{motor}: low {low}, returning to {center}", flush=True)
-        seek(low, center, returning=True)
-        if not low_stop:
+        monitor = CurrentLimit()
+        high = _sweep(bus, motor, center, SWEEP_SPEED, monitor, stop)
+        if high is None:
             return 0, TURN - 1
-
-        high, high_stop = seek(center, low + TURN, tolerance=0)
-        print(f"{motor}: high {high}, returning to {center}", flush=True)
-        seek(high, center, returning=True)
-        if not high_stop or high - low >= TURN - 1:
+        print(f"{motor}: upper stop at {high}, reversing", flush=True)
+        low = _sweep(bus, motor, high, -SWEEP_SPEED, monitor, stop)
+        if low is None or high - low >= TURN - 1:
             return 0, TURN - 1
         if high - low < 64:
             raise RuntimeError(f"{motor}: blocked before completing travel in either direction")
