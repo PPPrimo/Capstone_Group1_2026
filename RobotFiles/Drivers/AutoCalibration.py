@@ -32,6 +32,11 @@ def _seek(bus, motor, start, target, *, returning=False, stop=None):
     goal = anchor = previous = furthest = start
     began = last_motion = last_sample = time.monotonic()
     limit = k_currentLimit[motor]
+    if returning:
+        # Only command a full target on a path we have already traversed.
+        _check_cancel(stop)
+        goal = target
+        bus.write("Goal_Position", motor, goal, normalize=False)
     while True:
         _check_cancel(stop)
         position = bus.read("Present_Position", motor, normalize=False)
@@ -54,11 +59,8 @@ def _seek(bus, motor, start, target, *, returning=False, stop=None):
             furthest = position
         if abs(position - anchor) > JITTER:
             anchor, last_motion = position, now
-        near_start = abs(position - start) < 32
-        releasing = returning and near_start
-        still = now - last_motion
-        if still >= (RELEASE_S if releasing else STALL_S):
-            if returning or near_start:
+        if now - last_motion >= (RELEASE_S if returning else STALL_S):
+            if returning:
                 actual_goal = bus.read("Goal_Position", motor, normalize=False)
                 enabled = bus.read("Torque_Enable", motor, normalize=False)
                 raise RuntimeError(
@@ -67,18 +69,16 @@ def _seek(bus, motor, start, target, *, returning=False, stop=None):
                     f"torque_enabled={enabled}, current={current:.0f} mA)"
                 )
             return position, True
-        # Limit the pending travel even if communication is interrupted.
-        pending = (goal - position) * direction
-        # Only extend the ramp when pulling away from a stop, never into it.
-        lead = 64 if releasing and still >= STALL_S else 32
-        step = min(4, (target - goal) * direction, lead - pending)
-        if step > 0:
-            goal += direction * step
-            bus.write("Goal_Position", motor, goal, normalize=False)
+        if not returning:
+            pending = (goal - position) * direction
+            step = min(4, (target - goal) * direction, 32 - pending)
+            if step > 0:
+                goal += direction * step
+                bus.write("Goal_Position", motor, goal, normalize=False)
         time.sleep(POLL_S)
 
 
-def _measure(bus, motor, stop=None):
+def _measure(bus, motor, stop=None, *, offsets=None):
     saved = {key: bus.read(key, motor, normalize=False)
              for key in ("Operating_Mode", "Torque_Limit", "Goal_Velocity")}
     if saved["Operating_Mode"] != OperatingMode.POSITION.value:
@@ -90,6 +90,8 @@ def _measure(bus, motor, stop=None):
     try:
         bus.write("Goal_Position", motor, center, normalize=False)
         bus.write("Goal_Velocity", motor, 200, normalize=False)
+        if bus.read("Goal_Velocity", motor, normalize=False) != 200:
+            raise RuntimeError(f"{motor}: cannot verify return speed")
         bus.write("Torque_Limit", motor, cap, normalize=False)
         if cap <= 0 or bus.read("Torque_Limit", motor, normalize=False) != cap:
             raise RuntimeError(f"{motor}: cannot verify torque cap")
@@ -101,13 +103,23 @@ def _measure(bus, motor, stop=None):
         high, high_stop = _seek(bus, motor, center, 4095, stop=stop)
         print(f"{motor}: maximum {high}, returning to {center}", flush=True)
         _seek(bus, motor, high, center, returning=True, stop=stop)
-        if low_stop != high_stop or not low < center - 32 < center + 32 < high:
-            raise RuntimeError(f"{motor}: incomplete range, check centering and obstructions")
-        return (low, high) if low_stop else (0, 4095)
+        if high - low < 64:
+            raise RuntimeError(f"{motor}: blocked before completing travel in either direction")
+        if low_stop == high_stop:
+            return (low, high) if low_stop else (0, 4095)
+
+        # Only one encoder edge was reached. Recenter inside the measured arc once.
+        if offsets is None:
+            raise RuntimeError(f"{motor}: incomplete range after centering")
+        _seek(bus, motor, center, (low + high) // 2, returning=True, stop=stop)
     finally:
         bus.disable_torque(motor, num_retry=3)
         bus.write("Goal_Velocity", motor, saved["Goal_Velocity"], normalize=False)
         bus.write("Torque_Limit", motor, saved["Torque_Limit"], normalize=False)
+
+    _check_cancel(stop)
+    offsets[motor] = bus.set_half_turn_homings([motor])[motor]
+    return _measure(bus, motor, stop)
 
 
 def _measure_ranges(bus, stop):
@@ -115,7 +127,7 @@ def _measure_ranges(bus, stop):
     measured = {}
     for name, motor in bus.motors.items():
         print(f"Measuring {name}...", flush=True)
-        low, high = _measure(bus, name, stop)
+        low, high = _measure(bus, name, stop, offsets=offsets)
         print(f"{name}: {low} to {high}", flush=True)
         measured[name] = MotorCalibration(
             id=motor.id, drive_mode=0, homing_offset=offsets[name],
