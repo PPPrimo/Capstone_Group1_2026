@@ -70,7 +70,10 @@ def _seek(bus, motor, start, target, *, returning=False, stop=None, monitor=None
 
             delta = _signed_ticks(raw - previous)
             if abs(delta) > 80:
-                raise RuntimeError(f"{motor}: unexpected position change")
+                raise RuntimeError(
+                    f"{motor}: unexpected position change (previous={previous}, raw={raw}, "
+                    f"delta={delta}, speed_commanded={moving}, target={target})"
+                )
             previous = raw
             position += delta
             if (target - position) * direction <= tolerance:
@@ -115,13 +118,18 @@ def _measure(bus, motor, stop=None):
              for key in ("Operating_Mode", "Torque_Limit", "Goal_Velocity")}
     if saved["Operating_Mode"] != OperatingMode.POSITION.value:
         raise RuntimeError(f"{motor}: position mode required")
-    center = bus.read("Present_Position", motor, normalize=False)
+    position_origin = bus.read("Present_Position", motor, normalize=False)
     cap = min(SWEEP_CAP, saved["Torque_Limit"], bus.read("Max_Torque_Limit", motor, normalize=False))
     try:
         bus.write("Goal_Velocity", motor, 0, normalize=False)
         bus.write("Operating_Mode", motor, OperatingMode.VELOCITY.value, normalize=False)
         if bus.read("Operating_Mode", motor, normalize=False) != OperatingMode.VELOCITY.value:
             raise CalibrationError(f"{motor}: velocity mode unavailable")
+        # Compare stationary readings with torque off. Sweep only in velocity-mode coordinates.
+        center = bus.read("Present_Position", motor, normalize=False)
+        origin_shift = _signed_ticks(position_origin - center)
+        if abs(origin_shift) > JITTER:
+            print(f"{motor}: position mode={position_origin}, velocity mode={center}", flush=True)
         _set_torque_limit(bus, motor, cap)
         _check_cancel(stop)
         bus.enable_torque(motor)
@@ -142,7 +150,8 @@ def _measure(bus, motor, stop=None):
             return 0, TURN - 1
         if high - low < 64:
             raise RuntimeError(f"{motor}: blocked before completing travel in either direction")
-        return low, high
+        # The saved homing offset is relative to the position-mode encoder.
+        return low + origin_shift, high + origin_shift
     finally:
         bus.disable_torque(motor, num_retry=3)
         bus.write("Operating_Mode", motor, saved["Operating_Mode"], normalize=False)
