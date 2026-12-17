@@ -55,17 +55,23 @@ def _seek(bus, motor, start, target, *, returning=False, stop=None):
         if abs(position - anchor) > JITTER:
             anchor, last_motion = position, now
         near_start = abs(position - start) < 32
-        timeout = RELEASE_S if near_start and (returning or direction > 0) else STALL_S
-        if now - last_motion >= timeout:
+        releasing = returning and near_start
+        still = now - last_motion
+        if still >= (RELEASE_S if releasing else STALL_S):
             if returning or near_start:
+                actual_goal = bus.read("Goal_Position", motor, normalize=False)
+                enabled = bus.read("Torque_Enable", motor, normalize=False)
                 raise RuntimeError(
                     f"{motor}: blocked before completing travel "
-                    f"(start={start}, position={position}, goal={goal}, current={current:.0f} mA)"
+                    f"(start={start}, position={position}, goal={goal}, servo_goal={actual_goal}, "
+                    f"torque_enabled={enabled}, current={current:.0f} mA)"
                 )
             return position, True
         # Limit the pending travel even if communication is interrupted.
         pending = (goal - position) * direction
-        step = min(4, (target - goal) * direction, 32 - pending)
+        # Only extend the ramp when pulling away from a stop, never into it.
+        lead = 64 if releasing and still >= STALL_S else 32
+        step = min(4, (target - goal) * direction, lead - pending)
         if step > 0:
             goal += direction * step
             bus.write("Goal_Position", motor, goal, normalize=False)
@@ -90,10 +96,13 @@ def _measure(bus, motor, stop=None):
         _check_cancel(stop)
         bus.enable_torque(motor)
         low, low_stop = _seek(bus, motor, center, 0, stop=stop)
-        high, high_stop = _seek(bus, motor, low, 4095, stop=stop)
+        print(f"{motor}: minimum {low}, returning to {center}", flush=True)
+        _seek(bus, motor, low, center, returning=True, stop=stop)
+        high, high_stop = _seek(bus, motor, center, 4095, stop=stop)
+        print(f"{motor}: maximum {high}, returning to {center}", flush=True)
+        _seek(bus, motor, high, center, returning=True, stop=stop)
         if low_stop != high_stop or not low < center - 32 < center + 32 < high:
             raise RuntimeError(f"{motor}: incomplete range, check centering and obstructions")
-        _seek(bus, motor, high, center, returning=True, stop=stop)
         return (low, high) if low_stop else (0, 4095)
     finally:
         bus.disable_torque(motor, num_retry=3)
