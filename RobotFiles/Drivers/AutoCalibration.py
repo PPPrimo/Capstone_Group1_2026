@@ -9,13 +9,15 @@ from lerobot.motors import MotorCalibration
 from lerobot.motors.feetech import OperatingMode
 
 from .FollowerArm.CollisionGuard import CurrentLimit
+from .MotorDriver import encoder_position
 
 
+TURN = 4096
 POLL_S = 0.02
 STALL_S = 1.0  # Continuous stillness during sweeps, returns and edge backoff.
 SWEEP_SPEED = 150  # signed raw Goal_Velocity
 JITTER = 2  # encoder counts
-EDGE_BACKOFF = round(10 * 4095 / 360)  # 10 degrees
+EDGE_BACKOFF = round(10 * TURN / 360)  # 10 degrees
 SWEEP_CAP = 150  # 15% while probing for mechanical stops
 RETURN_CAP = 800  # 80% for backoff and return moves
 
@@ -35,7 +37,12 @@ def _set_torque_limit(bus, motor, limit):
         raise RuntimeError(f"{motor}: cannot verify torque limit {limit}")
 
 
-def _seek(bus, motor, start, target, *, returning=False, stop=None, monitor=None):
+def _signed_ticks(delta):
+    """Shortest signed change across the 4095/0 rollover."""
+    return (delta + TURN // 2) % TURN - TURN // 2
+
+
+def _seek(bus, motor, start, target, *, returning=False, stop=None, monitor=None, tolerance=JITTER):
     """Run at signed speed until the target is crossed or encoder progress stops."""
     direction = 1 if target > start else -1
     _check_cancel(stop)
@@ -61,13 +68,13 @@ def _seek(bus, motor, start, target, *, returning=False, stop=None, monitor=None
             if monitor.tripped(current, now):
                 raise RuntimeError(f"{motor}: current ceiling reached ({current:.0f} mA)")
 
-            delta = (raw - previous + 2048) % 4096 - 2048
+            delta = _signed_ticks(raw - previous)
             if abs(delta) > 80:
                 raise RuntimeError(f"{motor}: unexpected position change")
             previous = raw
             position += delta
-            if (target - position) * direction <= JITTER:
-                return min(4095, max(0, position)), False
+            if (target - position) * direction <= tolerance:
+                return position, False
 
             progress = (position - anchor) * direction
             if progress < -8:
@@ -103,14 +110,12 @@ def _sweep_start(motor, center, seek):
     return center
 
 
-def _measure(bus, motor, stop=None, *, offsets=None):
+def _measure(bus, motor, stop=None):
     saved = {key: bus.read(key, motor, normalize=False)
              for key in ("Operating_Mode", "Torque_Limit", "Goal_Velocity")}
     if saved["Operating_Mode"] != OperatingMode.POSITION.value:
         raise RuntimeError(f"{motor}: position mode required")
     center = bus.read("Present_Position", motor, normalize=False)
-    if abs(center - 2047) > 32:
-        raise RuntimeError(f"{motor}: moved after centering")
     cap = min(SWEEP_CAP, saved["Torque_Limit"], bus.read("Max_Torque_Limit", motor, normalize=False))
     try:
         bus.write("Goal_Velocity", motor, 0, normalize=False)
@@ -122,46 +127,47 @@ def _measure(bus, motor, stop=None, *, offsets=None):
         bus.enable_torque(motor)
         seek = partial(_seek, bus, motor, stop=stop, monitor=CurrentLimit())
         center = _sweep_start(motor, center, seek)
-        low, low_stop = seek(center, 0)
-        print(f"{motor}: minimum {low}, returning to {center}", flush=True)
+        # Keep both endpoints in the same unwrapped coordinates. Return moves
+        # and initial probes contribute nothing to the measured span.
+        low, low_stop = seek(center, center - TURN, tolerance=0)
+        print(f"{motor}: low {low}, returning to {center}", flush=True)
         seek(low, center, returning=True)
-        high, high_stop = seek(center, 4095)
-        print(f"{motor}: maximum {high}, returning to {center}", flush=True)
+        if not low_stop:
+            return 0, TURN - 1
+
+        high, high_stop = seek(center, low + TURN, tolerance=0)
+        print(f"{motor}: high {high}, returning to {center}", flush=True)
         seek(high, center, returning=True)
+        if not high_stop or high - low >= TURN - 1:
+            return 0, TURN - 1
         if high - low < 64:
             raise RuntimeError(f"{motor}: blocked before completing travel in either direction")
-        if low_stop == high_stop:
-            return (low, high) if low_stop else (0, 4095)
-
-        # Only one encoder edge was reached. Recenter inside the measured arc once.
-        if offsets is None:
-            raise RuntimeError(f"{motor}: incomplete range after centering")
-        seek(center, (low + high) // 2, returning=True)
+        return low, high
     finally:
         bus.disable_torque(motor, num_retry=3)
         bus.write("Operating_Mode", motor, saved["Operating_Mode"], normalize=False)
         if bus.read("Operating_Mode", motor, normalize=False) != OperatingMode.POSITION.value:
             raise CalibrationError(f"{motor}: position mode not restored")
         position = bus.read("Present_Position", motor, normalize=False)
-        bus.write("Goal_Position", motor, position, normalize=False)
+        bus.write("Goal_Position", motor, position % TURN, normalize=False)
         bus.write("Goal_Velocity", motor, saved["Goal_Velocity"], normalize=False)
         bus.write("Torque_Limit", motor, saved["Torque_Limit"], normalize=False)
 
-    _check_cancel(stop)
-    offsets[motor] = bus.set_half_turn_homings([motor])[motor]
-    return _measure(bus, motor, stop)
 
-
-def _measure_ranges(bus, stop):
-    offsets = bus.set_half_turn_homings()
+def _measure_ranges(bus, stop, original):
     measured = {}
     for name, motor in bus.motors.items():
         print(f"Measuring {name}...", flush=True)
-        low, high = _measure(bus, name, stop, offsets=offsets)
-        print(f"{name}: {low} to {high}", flush=True)
+        low, high = _measure(bus, name, stop)
+        span = high - low
+        # Reported position = physical encoder - existing servo offset.
+        offset = _signed_ticks(original[name].homing_offset + low)
+        if offset == -2048:  # Sign-magnitude register only accepts ±2047.
+            offset += 1
+            span -= 1
+        print(f"{name}: 0 to {span}", flush=True)
         measured[name] = MotorCalibration(
-            id=motor.id, drive_mode=0, homing_offset=offsets[name],
-            range_min=low, range_max=high,
+            id=motor.id, drive_mode=0, homing_offset=offset, range_min=0, range_max=span,
         )
     return measured
 
@@ -181,13 +187,18 @@ def _run_calibration(device, stop):
     bus.disable_torque()
     original = bus.read_calibration()
     previous = device.calibration
+    # Measurement leaves calibration registers untouched. Roll back only a failed commit.
+    measured = _measure_ranges(bus, stop, original)
+    _check_cancel(stop)
     try:
-        measured = _measure_ranges(bus, stop)
-        _check_cancel(stop)
         bus.write_calibration(measured)
         if bus.read_calibration() != measured:
             raise CalibrationError("Calibration readback mismatch")
 
+        # The old position goals are in the previous coordinate system.
+        for motor, cal in measured.items():
+            raw = bus.read("Present_Position", motor, normalize=False)
+            bus.write("Goal_Position", motor, encoder_position(raw, cal), normalize=False)
         device.calibration = measured
         path = Path(device.calibration_fpath)
         with TemporaryDirectory(dir=path.parent) as folder:
@@ -212,7 +223,7 @@ def calibrate_ranges(device):
     try:
         bus.connect()
         bus.disable_torque()
-        if input("Center all joints, clear the arm and type MOVE to sweep: ").strip() != "MOVE":
+        if input("Clear the arm and type MOVE to sweep: ").strip() != "MOVE":
             return
         calibrate_connected(device)
     finally:

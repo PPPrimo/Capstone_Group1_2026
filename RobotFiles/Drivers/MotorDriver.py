@@ -6,12 +6,41 @@ from threading import RLock
 from serial.tools import list_ports
 
 from lerobot.motors import MotorCalibration
-from lerobot.motors.feetech import FeetechMotorsBus, OperatingMode
+from lerobot.motors.feetech import FeetechMotorsBus as LeRobotFeetechBus, OperatingMode
 from lerobot.robots.utils import ensure_safe_goal_position
 from lerobot.utils.decorators import check_if_not_connected
 
 
 logger = logging.getLogger(__name__)
+
+
+def encoder_position(raw, calibration):
+    """Map a reading outside a zero-based arc to its nearest endpoint."""
+    if calibration.range_min:
+        return raw
+    value = raw % 4096
+    if value > calibration.range_max:
+        return 0 if 4096 - value < value - calibration.range_max else calibration.range_max
+    return value
+
+
+class FeetechMotorsBus(LeRobotFeetechBus):
+    """Verify unacknowledged calibration writes without replaying motion commands."""
+
+    def write(self, data_name, motor, value, *, normalize=True, num_retry=0):
+        if data_name not in ("Homing_Offset", "Min_Position_Limit", "Max_Position_Limit"):
+            return super().write(data_name, motor, value, normalize=normalize, num_retry=num_retry)
+
+        for attempt in range(3):
+            try:
+                return super().write(data_name, motor, value, normalize=normalize, num_retry=num_retry)
+            except ConnectionError:
+                # A lost status packet doesn't mean the EEPROM write failed.
+                if self.read(data_name, motor, normalize=False, num_retry=2) == value:
+                    return
+                if attempt == 2:
+                    raise
+                logger.warning("%s: retrying unconfirmed %s write", motor, data_name)
 
 
 class MotorDriver:
@@ -142,8 +171,12 @@ class MotorDriver:
         with self._lock:
             return self.bus.sync_read(register, normalize=normalize, num_retry=self.num_read_retries)
 
+    def _encoder_positions(self):
+        raw = self._read("Present_Position", normalize=False)
+        return {name: encoder_position(value, self.bus.calibration[name]) for name, value in raw.items()}
+
     def get_position(self):
-        return self._read("Present_Position")
+        return self._local_positions(self._encoder_positions())
 
     def _local_positions(self, raw):
         # Use the same degrees/gripper units as LeRobot's normalized sync_read.
@@ -153,7 +186,7 @@ class MotorDriver:
 
     def position_sample(self):
         """Read once for the local guard and the calibrated percentage packet."""
-        raw = self._read("Present_Position", normalize=False)
+        raw = self._encoder_positions()
         motors = {}
         for name, value in raw.items():
             cal = self.bus.calibration[name]

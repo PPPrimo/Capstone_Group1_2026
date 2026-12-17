@@ -42,8 +42,12 @@ export class SerialLeader {
         const motors = {};
         for (let index = 0; index < MOTOR_NAMES.length; index++) {
             const raw = word(await this.request(index + 1, 2, [56, 2], 2));
-            const value = raw & 0x8000 ? -(raw & 0x7fff) : raw;
+            let value = raw & 0x8000 ? -(raw & 0x7fff) : raw;
             const { min, max } = this.ranges[index];
+            if (min === 0) {
+                value &= 4095;
+                if (value > max) value = 4096 - value < value - max ? 0 : max;
+            }
             const offset = Math.min(max, Math.max(min, value)) - min;
             motors[MOTOR_NAMES[index]] = { position_bp: Math.round(offset * 10000 / (max - min)) };
             positions[MOTOR_NAMES[index]] = index === 5
