@@ -11,8 +11,7 @@ from .FollowerArm.CollisionGuard import k_currentLimit
 
 
 POLL_S = 0.02
-STALL_S = 0.20
-RELEASE_S = 0.75  # Allow the joint to move away from a loaded stop.
+STALL_S = 1.0  # Continuous stillness during sweeps, returns and edge backoff.
 JITTER = 2  # encoder counts
 EDGE_BACKOFF = round(10 * 4095 / 360)  # 10 degrees
 TORQUE_CAP = 150  # 15% of the STS3215 torque limit scale
@@ -60,7 +59,7 @@ def _seek(bus, motor, start, target, *, returning=False, stop=None):
             furthest = position
         if abs(position - anchor) > JITTER:
             anchor, last_motion = position, now
-        if now - last_motion >= (RELEASE_S if returning else STALL_S):
+        if now - last_motion >= STALL_S:
             if returning:
                 actual_goal = bus.read("Goal_Position", motor, normalize=False)
                 enabled = bus.read("Torque_Enable", motor, normalize=False)

@@ -234,19 +234,38 @@ def load_api_key():
     return api_key
 
 
+def inspect_motor(bus, motor):
+    """Read raw servo registers without running the arm's connection or calibration code."""
+    registers = (
+        "Status", "Present_Voltage", "Present_Temperature", "Present_Current",
+        "Present_Position", "Goal_Position", "Torque_Enable", "Torque_Limit",
+        "Max_Torque_Limit", "Operating_Mode", "P_Coefficient", "CW_Dead_Zone",
+        "CCW_Dead_Zone", "Min_Position_Limit", "Max_Position_Limit", "Homing_Offset",
+    )
+    try:
+        bus.connect()
+        for key in registers:
+            print(f"{key} = {bus.read(key, motor, normalize=False)}")
+    finally:
+        if bus.is_connected:
+            bus.disconnect(disable_torque=False)
+
+
 def main():
     ### Input
     parser = argparse.ArgumentParser(description="Connect a robot arm using automatic serial-port detection.")
     parser.add_argument("--robot-name", help="Robot name used for server routing")
     parser.add_argument("--robot-role", help="Robot role, e.g. Base")
-    parser.add_argument("--auto-calibrate", action="store_true",
+    offline = parser.add_mutually_exclusive_group()
+    offline.add_argument("--inspect-motor", metavar="JOINT", help="Read servo registers offline and exit")
+    offline.add_argument("--auto-calibrate", action="store_true",
                         help="Run supervised powered range calibration offline and exit")
     parser.add_argument("--type", choices=("Follower", "Leader"), required=True, help="Arm type")
     parser.add_argument("--port", default="auto", help="Serial port of the arm, e.g. COM6 or /dev/ttyACM0 (default: auto-detect)")
     parser.add_argument("--guard-log", action="store_true", help="Follower: write a collision-guard CSV to local_logs/")
     parser.add_argument("--lock-torque", type=float, default=50, help="Leader: holding strength while the robot is stopped, %% of max (default 50)")
     args = parser.parse_args()
-    if not args.auto_calibrate and not (args.robot_name and args.robot_role):
+    if not (args.auto_calibrate or args.inspect_motor or (args.robot_name and args.robot_role)):
         parser.error("--robot-name and --robot-role are required for teleoperation")
     teleop_device = None
     arm = None
@@ -261,6 +280,9 @@ def main():
             id=f"Primo{args.type}",
             calibration_dir=Path("RobotFiles/calibration") / args.type.lower(),
         )
+        if args.inspect_motor:
+            inspect_motor(device_class(config).bus, args.inspect_motor)
+            return
         if args.auto_calibrate:
             calibrate_ranges(device_class(config))
             return
