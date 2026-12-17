@@ -1,7 +1,8 @@
 
 
-from RobotFiles.Drivers.FollowerArm import FollowerRobotConfig, Follower
-from RobotFiles.Drivers.FollowerArm.CollisionGuard import CollisionGuard, make_lead_state
+from RobotFiles.Drivers.FollowerArm import FollowerRobotConfig
+from RobotFiles.Drivers.FollowerArm.CollisionGuard import make_lead_state
+from RobotFiles.Drivers.FollowerArm.FollowerConnection import FollowerConnection
 from RobotFiles.Drivers.LeaderArm import LeaderTeleopConfig, Leader
 from RobotFiles.Drivers.LeaderArm.LeaderLock import LeaderLock
 from RobotFiles.WebRTC import RobotRTC, CameraSource, SideBySide 
@@ -67,7 +68,7 @@ STATUS_PERIOD = 5.0
 k_readFreq = 10  # (Hz) Python leader command rate and idle guard status rate
 """Global Variables End"""
 
-async def receive_loop(rtc, guard):
+async def receive_loop(rtc, arm):
     while True:
         idle = asyncio.timeout(1 / k_readFreq)
         try:
@@ -76,7 +77,8 @@ async def receive_loop(rtc, guard):
         except TimeoutError:
             if not idle.expired():
                 raise
-            rtc.send_control({"guard": guard.status()})
+            status, _ = arm.exchange()
+            rtc.send_control({"guard": status})
             continue
         try:
             control = json.loads(raw_control)
@@ -85,16 +87,15 @@ async def receive_loop(rtc, guard):
         if not isinstance(control, dict) or "leadState" not in control:
             continue
 
-        guard.submit_leader_state(control["leadState"])
+        status, pose = arm.exchange(control["leadState"])
         timestamp = control.get("timestamp")
         if type(timestamp) in (int, float) and 0 <= timestamp < float("inf"):
-            rtc.send_control({
-                "echo_timestamp": timestamp,
-                "leadState": guard.lead_state(),
-                "guard": guard.status(),
-            })
+            reply = {"echo_timestamp": timestamp, "guard": status}
+            if pose is not None:
+                reply["leadState"] = pose
+            rtc.send_control(reply)
         else:
-            rtc.send_control({"guard": guard.status()})
+            rtc.send_control({"guard": status})
 
 
 async def send_leader_commands(send_control, latest, pending_timestamps):
@@ -110,7 +111,7 @@ async def send_leader_commands(send_control, latest, pending_timestamps):
             last_status = now
         await asyncio.sleep(1 / k_readFreq)
 
-async def run_follower(guard, robot_name, robot_role, api_key):
+async def run_follower(arm, robot_name, robot_role, api_key):
     # The track only reads latest_frame(); we own the cameras and close them after RTC.
     cameras = [CameraSource(**camera).start() for camera in CAMERAS]
     rtc = RobotRTC(
@@ -122,13 +123,11 @@ async def run_follower(guard, robot_name, robot_role, api_key):
 
     try:
         await rtc.connect()
+        await receive_loop(rtc, arm)
         print("connected")
         logger.info("RTC connected")
-        await receive_loop(rtc, guard)
     finally:
         await rtc.close()
-        for camera in cameras:
-            await camera.close()
         for camera in cameras:
             await camera.close()
 
@@ -252,7 +251,7 @@ def main():
     parser.add_argument("--lock-torque", type=float, default=50, help="Leader: holding strength while the robot is stopped, %% of max (default 50)")
     args = parser.parse_args()
     teleop_device = None
-    guard = None
+    arm = None
     lock = None
     try:
         api_key = load_api_key()
@@ -262,14 +261,10 @@ def main():
                 id="PrimoFollower",
                 calibration_dir=Path("RobotFiles/calibration/follower")
             )
-            teleop_device = Follower(teleop_config)
-            teleop_device.connect()
-            if args.guard_log:
-                guard_log_dir = WORKSPACE_DIR / "local_logs"
-            else:
-                guard_log_dir = None
-            guard = CollisionGuard(teleop_device, log_dir=guard_log_dir).start()
-            asyncio.run(run_follower(guard, args.robot_name, args.robot_role, api_key))
+            guard_log_dir = WORKSPACE_DIR / "local_logs" if args.guard_log else None
+            arm = FollowerConnection(teleop_config, log_dir=guard_log_dir)
+            arm.start()
+            asyncio.run(run_follower(arm, args.robot_name, args.robot_role, api_key))
 
         elif args.type == "Leader":
             teleop_config = LeaderTeleopConfig(
@@ -287,8 +282,8 @@ def main():
     
 
     finally:
-        if guard is not None:
-            guard.stop()  # before disconnect, so nothing writes to a closed bus
+        if arm is not None:
+            arm.stop()
         if lock is not None:
             try:
                 lock.close()  # leader limp again, torque limits restored

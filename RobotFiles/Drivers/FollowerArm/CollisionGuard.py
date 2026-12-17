@@ -179,6 +179,8 @@ class CollisionGuard:
         logger.error("Collision guard stopped: %s keep failing (%s)", operation, error)
         with self._lock:
             self._status["state"] = "fault"
+            # Reconnecting must never clear a latched collision stop.
+            self._status["retry_connection"] = isinstance(error, OSError) and self._tripped is None
         self._stop.set()
         self._command_ready.set()
 
