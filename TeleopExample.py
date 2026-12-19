@@ -20,11 +20,6 @@ import logging
 import aiohttp
 from aiortc import RTCPeerConnection, RTCSessionDescription, RTCConfiguration, RTCIceServer
 
-# Cameras streamed to the browser
-CAMERAS = [
-    {"source": 0, "backend": "opencv"}   # USB webcam (/dev/video0)
-]
-
 SERVER_URL = os.getenv("PUBLISH_URL", "https://teleopdeck.com/").rstrip("/")
 
 ## Logger start
@@ -106,9 +101,9 @@ async def send_leader_commands(send_control, latest, pending_timestamps):
             last_status = now
         await asyncio.sleep(1 / k_readFreq)
 
-async def run_follower(arm, robot_name, robot_role, api_key):
+async def run_follower(arm, robot_name, robot_role, api_key, sources=None):
     # The track only reads latest_frame(); we own the cameras and close them after RTC.
-    cameras = [CameraSource(**camera).start() for camera in CAMERAS]
+    cameras = [CameraSource(source=index).start() for index in (sources or [0])]
     rtc = RobotRTC(
         video_source = cameras[0] if len(cameras) == 1 else SideBySide(*cameras),
         SERVER_URL = SERVER_URL, 
@@ -256,11 +251,14 @@ def main():
     parser = argparse.ArgumentParser(description="Connect a robot arm using automatic serial-port detection.")
     parser.add_argument("--robot-name", help="Robot name used for server routing")
     parser.add_argument("--robot-role", help="Robot role, e.g. Base")
+    parser.add_argument("--source", type=int, action="append", metavar="INDEX",
+                        help="Follower camera index (default 0). Repeat for side-by-side video.")
     offline = parser.add_mutually_exclusive_group()
     offline.add_argument("--inspect-motor", metavar="JOINT", help="Read servo registers offline and exit")
     offline.add_argument("--auto-calibrate", action="store_true",
                         help="Run supervised powered range calibration offline and exit")
     parser.add_argument("--type", choices=("Follower", "Leader"), required=True, help="Arm type")
+    parser.add_argument("--bus-config", help="Entry in RobotFiles/Drivers/buses.json (defaults to arm type)")
     parser.add_argument("--port", default="auto", help="Serial port of the arm, e.g. COM6 or /dev/ttyACM0 (default: auto-detect)")
     parser.add_argument("--guard-log", action="store_true", help="Follower: write a collision-guard CSV to local_logs/")
     parser.add_argument("--lock-torque", type=float, default=50, help="Leader: holding strength while the robot is stopped, %% of max (default 50)")
@@ -275,9 +273,11 @@ def main():
             device_class, config_class = Follower, FollowerRobotConfig
         else:
             device_class, config_class = Leader, LeaderTeleopConfig
+        profile = args.bus_config or args.type.lower()
         config = config_class(
+            bus_config=profile,
             port=args.port,
-            id=f"Primo{args.type}",
+            id=f"Primo{args.type}" + (f"_{profile}" if profile != args.type.lower() else ""),
             calibration_dir=Path("RobotFiles/calibration") / args.type.lower(),
         )
         if args.inspect_motor:
@@ -292,7 +292,7 @@ def main():
             guard_log_dir = WORKSPACE_DIR / "local_logs" if args.guard_log else None
             arm = FollowerConnection(config, log_dir=guard_log_dir)
             arm.start()
-            asyncio.run(run_follower(arm, args.robot_name, args.robot_role, api_key))
+            asyncio.run(run_follower(arm, args.robot_name, args.robot_role, api_key, args.source))
         else:
             teleop_device = Leader(config)
             teleop_device.connect()

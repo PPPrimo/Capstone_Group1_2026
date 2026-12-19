@@ -20,7 +20,7 @@ from functools import cached_property
 
 from lerobot.cameras import make_cameras_from_configs
 from lerobot.lerobot_types import RobotObservation
-from lerobot.motors import Motor, MotorNormMode
+from lerobot.motors import MotorNormMode
 from lerobot.motors.feetech import OperatingMode
 from ..MotorDriver import MotorDriver
 from lerobot.utils.decorators import check_if_already_connected, check_if_not_connected
@@ -43,20 +43,9 @@ class Follower(MotorDriver, Robot):
     def __init__(self, config: FollowerArmConfig):
         Robot.__init__(self, config)
         self.config = config
-        # choose normalization mode depending on config if available
-        norm = MotorNormMode.DEGREES if config.use_degrees else MotorNormMode.RANGE_M100_100
-        motors = {
-            name: Motor(index, "sts3215", norm)
-            for index, name in enumerate(
-                ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"),
-                start=1,
-            )
-        }
-        motors["gripper"] = Motor(6, "sts3215", MotorNormMode.RANGE_0_100)
         MotorDriver.__init__(
             self,
             port=config.port,
-            motors=motors,
             calibration=self.calibration,
             num_read_retries=config.num_read_retries,
             max_relative_target=config.max_relative_target,
@@ -102,7 +91,7 @@ class Follower(MotorDriver, Robot):
                 self.bus.write("I_Coefficient", motor, self.config.position_i_coefficient)
                 self.bus.write("D_Coefficient", motor, self.config.position_d_coefficient)
 
-                if motor == "gripper":
+                if self.bus.motors[motor].norm_mode == MotorNormMode.RANGE_0_100:
                     self.bus.write("Max_Torque_Limit", motor, 500)  # 50% of max torque to avoid burnout
                     self.bus.write("Protection_Current", motor, 250)  # 50% of max current to avoid burnout
                     self.bus.write("Overload_Torque", motor, 25)  # 25% torque when overloaded

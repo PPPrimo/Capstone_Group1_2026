@@ -12,10 +12,6 @@ logger = logging.getLogger(__name__)
 PEAK_MA = 3000
 OVERLOAD_MA = 2000
 OVERLOAD_S = 2.0
-k_currentLimit = dict.fromkeys(
-    ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"),
-    OVERLOAD_MA,
-)
 
 
 class CurrentLimit:
@@ -41,7 +37,7 @@ class CollisionGuard:
                  log_dir=None):
         self.follower = follower
 
-        self.k_currentLimit = dict(k_currentLimit if current_limit is None else current_limit)
+        self.k_currentLimit = dict.fromkeys(follower.bus.motors, OVERLOAD_MA) if current_limit is None else dict(current_limit)
         self.motors = list(self.k_currentLimit)
         self.monitors = {m: CurrentLimit(limit) for m, limit in self.k_currentLimit.items()}
 

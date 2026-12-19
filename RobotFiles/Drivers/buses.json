@@ -1,0 +1,18 @@
+{
+  "leader": {
+    "shoulder_pan": { "id": 1, "model": "sts3215" },
+    "shoulder_lift": { "id": 2, "model": "sts3215" },
+    "elbow_flex": { "id": 3, "model": "sts3215" },
+    "wrist_flex": { "id": 4, "model": "sts3215" },
+    "wrist_roll": { "id": 5, "model": "sts3215", "full_turn": true },
+    "gripper": { "id": 6, "model": "sts3215", "gripper": true }
+  },
+  "follower": {
+    "shoulder_pan": { "id": 1, "model": "sts3215" },
+    "shoulder_lift": { "id": 2, "model": "sts3215" },
+    "elbow_flex": { "id": 3, "model": "sts3215" },
+    "wrist_flex": { "id": 4, "model": "sts3215" },
+    "wrist_roll": { "id": 5, "model": "sts3215", "full_turn": true },
+    "gripper": { "id": 6, "model": "sts3215", "gripper": true }
+  }
+}

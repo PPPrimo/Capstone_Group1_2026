@@ -1,11 +1,13 @@
 """Shared Feetech motor communication for the leader and follower arms."""
 
+import json
 import logging
+from pathlib import Path
 from threading import RLock
 
 from serial.tools import list_ports
 
-from lerobot.motors import MotorCalibration
+from lerobot.motors import Motor, MotorCalibration, MotorNormMode
 from lerobot.motors.feetech import FeetechMotorsBus as LeRobotFeetechBus, OperatingMode
 from lerobot.robots.utils import ensure_safe_goal_position
 from lerobot.utils.decorators import check_if_not_connected
@@ -43,10 +45,23 @@ class FeetechMotorsBus(LeRobotFeetechBus):
                 logger.warning("%s: retrying unconfirmed %s write", motor, data_name)
 
 
+def bus_config(name):
+    with Path(__file__).with_name("buses.json").open(encoding="utf-8") as file:
+        return json.load(file)[name]
+
+
 class MotorDriver:
 
-    def __init__(self, port, *, motors, calibration=None, num_read_retries=0, max_relative_target=None):
+    def __init__(self, port, *, motors=None, calibration=None, num_read_retries=0, max_relative_target=None):
         """Create a bus using the motor definitions supplied by the arm."""
+        if motors is None:
+            specs = bus_config(self.config.bus_config)
+            norm = MotorNormMode.DEGREES if self.config.use_degrees else MotorNormMode.RANGE_M100_100
+            motors = {
+                name: Motor(spec["id"], spec["model"], MotorNormMode.RANGE_0_100 if spec.get("gripper") else norm)
+                for name, spec in specs.items()
+            }
+            self.full_turn_motors = [name for name, spec in specs.items() if spec.get("full_turn")]
         if port == "auto":
             port = self.find_port(motors)
         self.bus = FeetechMotorsBus(port=port, motors=motors, calibration=calibration)
@@ -145,15 +160,11 @@ class MotorDriver:
         input(f"Move {self} to the middle of its range of motion and press ENTER....")
         homing_offsets = self.bus.set_half_turn_homings()
 
-        full_turn_motor = "wrist_roll"
-        unknown_range_motors = [motor for motor in self.bus.motors if motor != full_turn_motor]
-        print(
-            f"Move all joints except '{full_turn_motor}' sequentially through their "
-            "entire ranges of motion.\nRecording positions. Press ENTER to stop..."
-        )
-        range_mins, range_maxes = self.bus.record_ranges_of_motion(unknown_range_motors)
-        range_mins[full_turn_motor] = 0
-        range_maxes[full_turn_motor] = 4095
+        joints = [name for name in self.bus.motors if name not in self.full_turn_motors]
+        print(f"Move {', '.join(joints)} through their full ranges. Press ENTER to stop.")
+        range_mins, range_maxes = self.bus.record_ranges_of_motion(joints)
+        for name in self.full_turn_motors:
+            range_mins[name], range_maxes[name] = 0, 4095
 
         self.calibration = {}
         for motor, m in self.bus.motors.items():

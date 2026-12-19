@@ -19,6 +19,7 @@ class LeaderArmConfig:
     # at once, which otherwise aborts the teleoperation loop. Retries are immediate (no sleep) and only
     # happen on failure, so the steady-state read cost is unchanged.
     num_read_retries: int = 2
+    bus_config: str = "leader"
 
 
 @TeleoperatorConfig.register_subclass("leader_arm")

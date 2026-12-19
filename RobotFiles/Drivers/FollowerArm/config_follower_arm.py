@@ -37,6 +37,7 @@ class FollowerArmConfig:
     # at once, which otherwise aborts the control loop. Retries are immediate (no sleep) and only happen on
     # failure, so the steady-state read cost is unchanged.
     num_read_retries: int = 2
+    bus_config: str = "follower"
 
 
 @RobotConfig.register_subclass("follower_arm")

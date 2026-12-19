@@ -16,7 +16,6 @@
 
 import logging
 
-from lerobot.motors import Motor, MotorNormMode
 from lerobot.motors.feetech import OperatingMode
 from ..MotorDriver import MotorDriver
 from lerobot.utils.decorators import check_if_already_connected
@@ -36,19 +35,9 @@ class Leader(MotorDriver, Teleoperator):
     def __init__(self, config: LeaderTeleopConfig):
         Teleoperator.__init__(self, config)
         self.config = config
-        norm = MotorNormMode.DEGREES if config.use_degrees else MotorNormMode.RANGE_M100_100
-        motors = {
-            name: Motor(index, "sts3215", norm)
-            for index, name in enumerate(
-                ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"),
-                start=1,
-            )
-        }
-        motors["gripper"] = Motor(6, "sts3215", MotorNormMode.RANGE_0_100)
         MotorDriver.__init__(
             self,
             port=config.port,
-            motors=motors,
             calibration=self.calibration,
             num_read_retries=0,
         )
