@@ -102,9 +102,17 @@ async def send_leader_commands(send_control, latest, pending_timestamps):
         await asyncio.sleep(1 / k_readFreq)
 
 async def run_follower(arm, robot_name, robot_role, api_key, sources=None):
-    # The track only reads latest_frame(); we own the cameras and close them after RTC.
-    cameras = [CameraSource(source=index).start() for index in (sources or [0])]
+    cameras = [CameraSource(source=index) for index in (sources or [0])]
+
+    def set_capture(active):
+        for camera in cameras:
+            if active:
+                camera.start()
+            else:
+                camera.pause()
+
     rtc = RobotRTC(
+        on_video_active=set_capture,
         video_source = cameras[0] if len(cameras) == 1 else SideBySide(*cameras),
         SERVER_URL = SERVER_URL, 
         ROBOT_NAME = robot_name,
@@ -114,8 +122,6 @@ async def run_follower(arm, robot_name, robot_role, api_key, sources=None):
     try:
         await rtc.connect()
         await receive_loop(rtc, arm)
-        print("connected")
-        logger.info("RTC connected")
     finally:
         await rtc.close()
         for camera in cameras:

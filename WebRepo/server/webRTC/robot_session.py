@@ -47,6 +47,8 @@ class RobotSession:
         self.last_control_message: str | bytes | None = None
         self.session_id = uuid.uuid4().hex
         self.video_ready = asyncio.Event()
+        self._video_viewers = set()
+        self._viewer_update_pending = False
         self._video_changed = asyncio.Event()
         self._disconnect_task: asyncio.Task | None = None
         self._close_task: asyncio.Task | None = None
@@ -71,6 +73,7 @@ class RobotSession:
                 if self._disconnect_task is not None:
                     self._disconnect_task.cancel()
                     self._disconnect_task = None
+                self._send_viewer_state()
                 await self.set_status("connected")
             elif state == "disconnected":
                 if self._disconnect_task is None:
@@ -218,7 +221,8 @@ class RobotSession:
         if self.auxiliary_channel is None:
             self.auxiliary_channel = self.pc.createDataChannel("auxiliary", ordered=True)
             self.auxiliary_channel.on("message", self._receive_auxiliary)
-            self.auxiliary_channel.on("open", lambda: self.set_server_override(self.server_override))
+            self.auxiliary_channel.on("open", self._send_viewer_state)
+            self.auxiliary_channel.on("bufferedamountlow", self._retry_viewer_state)
         return self.control_channel
 
     def send_control(self, message, source="user"): #reviewed
@@ -247,11 +251,27 @@ class RobotSession:
         if type(enabled) is not bool:
             raise ValueError("server_override must be a boolean")
         self.server_override = enabled
-        return self.send_auxiliary({"ident": "S_ovr"})
+        return self._send_viewer_state()
+
+    def set_video_viewer(self, client_id, active):
+        if active:
+            self._video_viewers.add(client_id)
+        else:
+            self._video_viewers.discard(client_id)
+        self._send_viewer_state()
+
+    def _send_viewer_state(self):
+        sent = self.send_auxiliary({"ident": "S_ovr", "video_requested": bool(self._video_viewers)})
+        self._viewer_update_pending = not sent
+        return sent
+
+    def _retry_viewer_state(self):
+        if self._viewer_update_pending:
+            self._send_viewer_state()
 
 # video functions
     async def _drain_video(self, track):
-        # Keep the relay reading even without viewers; discard historical frames.
+        # Drain in-flight frames when a viewer leaves.
         proxy = self.relay.subscribe(track, buffered=False)
         try:
             while True:
@@ -271,7 +291,7 @@ class RobotSession:
                 self._video_changed.clear()
                 await self._video_changed.wait()
 
-    def get_video_track(self): #unused - client connection case does not exist anymore
+    def get_video_track(self):
         if self._closing or self.video_track is None or self.video_track.readyState != "live":
             return None
         return self.relay.subscribe(self.video_track, buffered=False)

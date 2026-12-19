@@ -29,7 +29,7 @@ class AuthenticationError(RuntimeError):
 
 
 class RobotRTC:
-    def __init__(self, video_source=None, *, SERVER_URL, ROBOT_NAME, ROBOT_ROLE, API_KEY):
+    def __init__(self, video_source=None, *, on_video_active=None, SERVER_URL, ROBOT_NAME, ROBOT_ROLE, API_KEY):
         self.pc = None
         self.control_channel = None
         self.auxiliary_channel = None
@@ -42,6 +42,9 @@ class RobotRTC:
         self._last_command = None
         self.video_track = None
         self.video_source = video_source
+        self._on_video_active = on_video_active
+        self._capturing = False
+        self._relay_requested = False
         self.connected = False
         self.last_error = None
         self._runner = None
@@ -57,6 +60,22 @@ class RobotRTC:
         self.ROBOT_NAME = ROBOT_NAME
         self.ROBOT_ROLE = ROBOT_ROLE
         self.API_KEY = API_KEY
+
+    def _update_video(self):
+        """Only send on paths with a connected viewer. Share one capture session."""
+        relay = self.connected and self._relay_requested
+        if self.video_track is not None:
+            self.video_track.set_active(relay)
+        state = self._direct
+        direct = False
+        if state and state["track"] is not None:
+            direct = self._direct_active(state) and state.get("video_ready", False)
+            state["track"].set_active(direct)
+        active = relay or direct
+        if active != self._capturing:
+            self._capturing = active
+            if self._on_video_active:
+                self._on_video_active(active)
 
     def set_video_source(self, source):
         """Attach an already-started source, or None for blank video. Caller owns it."""
@@ -194,6 +213,7 @@ class RobotRTC:
             if self._is_current(pc):
                 if pc.connectionState != "connected":
                     self.connected = False
+                    self._update_video()
                     self.supervisor_command = self.operator_command = self._last_command = None
                 self._transport_changed.set()
 
@@ -217,6 +237,7 @@ class RobotRTC:
             def on_close():
                 if self._is_current(pc):
                     self.connected = False
+                    self._update_video()
                     self.supervisor_command = self.operator_command = self._last_command = None
                     self._transport_changed.set()
 
@@ -325,6 +346,7 @@ class RobotRTC:
                 ready = state == "connected" and all(ch is not None and ch.readyState == "open" for ch in (channel, auxiliary))
                 was_connected = self.connected
                 self.connected = ready
+                self._update_video()
                 if ready and not was_connected:
                     self._changed.set()
                 if ready:
@@ -346,6 +368,8 @@ class RobotRTC:
                     pass
         finally:
             self.connected = False
+            self._relay_requested = False
+            self._update_video()
             await self._stop_direct()
             self.auxiliary_channel = None
             self._finished_negotiations.clear()
@@ -406,6 +430,8 @@ class RobotRTC:
             self.supervisor_command = self.operator_command = self._last_command = None
             self._received.set()
         if identifier == "S_ovr":
+            self._relay_requested = message.get("video_requested", False)
+            self._update_video()
             return
         key = (message["sessID"], message["ngoID"])
         if key in self._finished_negotiations:
@@ -422,6 +448,7 @@ class RobotRTC:
                 state["cancelled"] = True
                 state["changed"].set()
                 self._finished_negotiations[(state["session_id"], state["id"])] = time.monotonic()
+                self._update_video()
                 self._direct_task.cancel()
             state = {"id": key[1], "session_id": key[0], "offer": message["offer"], "changed": asyncio.Event(),
                      "answer_ack": False, "status_ack": None, "cancelled": False, "established": False,
@@ -439,6 +466,7 @@ class RobotRTC:
             state["status_ack"] = message["clntCtrl"]
         elif identifier == "R_Cnl":
             state["cancelled"] = True
+            self._update_video()
         else:
             raise ValueError(f"Unknown server message: {identifier}")
         state["changed"].set()
@@ -495,6 +523,8 @@ class RobotRTC:
                 if pc.connectionState in ("failed", "closed") or (channel is not None and channel.readyState == "closed"):
                     break
                 ready = pc.connectionState == "connected" and channel is not None and channel.readyState == "open" and state["video_negotiated"]
+                state["video_ready"] = ready
+                self._update_video()
                 if ready:
                     disconnected_at = None
                     state["established"] = True
@@ -515,6 +545,8 @@ class RobotRTC:
         except (ConnectionError, TimeoutError) as exc:
             self._send_auxiliary(self._direct_message(state, "R_Err", error=str(exc) or type(exc).__name__))
         finally:
+            state["video_ready"] = False
+            self._update_video()
             if negotiating is not None:
                 if not negotiating.done():
                     negotiating.cancel()
@@ -612,6 +644,7 @@ class RobotRTC:
         if self._close_task is None:
             self._closing = True
             self.connected = False
+            self._update_video()
             self._changed.set()
             self._received.set()
             self._close_task = asyncio.create_task(self._close(asyncio.current_task()))

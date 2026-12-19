@@ -45,6 +45,8 @@ class ClientSession:
             self.connected = state == "connected" and not self._closing
             if self._closing:
                 return
+            if self._video_track is not None:
+                self.robot.set_video_viewer(self.client_id, self.connected)
             if state == "connected" and self._disconnect_task is not None:
                 self._disconnect_task.cancel()
             elif state == "disconnected" and self._disconnect_task is None:
@@ -97,6 +99,8 @@ class ClientSession:
             return False
         self._video_track = track
         self.pc.addTrack(track)  # The negotiating caller closes this session on failure.
+        if self.connected:
+            self.robot.set_video_viewer(self.client_id, True)
         return True
 
     def start_task(self, name: str, coroutine: Coroutine) -> asyncio.Task:
@@ -122,6 +126,8 @@ class ClientSession:
         if self._close_task is None:
             self._closing = True
             self.connected = False
+            if self._video_track is not None:
+                self.robot.set_video_viewer(self.client_id, False)
             self._close_task = asyncio.create_task(self._close())
             self._close_task.add_done_callback(self._close_done)
         return self._close_task

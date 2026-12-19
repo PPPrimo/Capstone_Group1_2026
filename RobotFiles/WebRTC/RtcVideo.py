@@ -36,6 +36,7 @@ class CameraSource:
         self._m_scene = None
         self._m_sceneTime = 0.0
         self._lock = threading.Lock()
+        self._active = threading.Event()
         self._stop = threading.Event()
         self._thread = None
 
@@ -77,11 +78,17 @@ class CameraSource:
         self._camera = None
 
     def start(self):
+        self._active.set()
         if self._thread is None or not self._thread.is_alive():
             self._stop.clear()
             self._thread = threading.Thread(target=self._run, name=self.name, daemon=True)
             self._thread.start()
         return self
+
+    def pause(self):
+        with self._lock:
+            self._active.clear()
+            self._m_scene, self._m_sceneTime = None, 0.0
 
     def latest_frame(self):
         """Return the newest frame, or None if there is no frame from the last k_videoStale seconds."""
@@ -96,22 +103,28 @@ class CameraSource:
 
     def _run(self):
         while not self._stop.is_set():
+            self._active.wait()
+            if self._stop.is_set():
+                break
             try:
                 self.open()
-                while not self._stop.is_set():
+                while self._active.is_set() and not self._stop.is_set():
                     frame = self.capture()
                     if frame is None:
                         raise RuntimeError("read failed")
                     with self._lock:
-                        self._m_scene, self._m_sceneTime = frame, time.monotonic()
+                        if self._active.is_set():
+                            self._m_scene, self._m_sceneTime = frame, time.monotonic()
             except Exception as error:
                 logger.warning("%s: %s; retrying in 1 s", self.name, error)
             finally:
                 self.release()
-            self._stop.wait(1.0)
+            if self._active.is_set():
+                self._stop.wait(1.0)
 
     async def close(self):
         self._stop.set()
+        self._active.set()  # Wake an idle worker for shutdown.
         if self._thread is not None:
             await asyncio.to_thread(self._thread.join, 2)
         with self._lock:
@@ -155,8 +168,20 @@ class SwitchableVideoTrack(VideoStreamTrack):
         self._blank = np.zeros((height, width, 3), dtype=np.uint8)
         self._start = None
         self._index = 0
+        self._active = asyncio.Event()
+
+    def set_active(self, active):
+        if active:
+            self._active.set()
+        else:
+            self._active.clear()
+
+    def stop(self):
+        super().stop()
+        self._active.set()  # Wake a paused sender so recv can exit.
 
     async def recv(self):
+        await self._active.wait()
         if self.readyState != "live":
             raise MediaStreamError
 
@@ -166,6 +191,7 @@ class SwitchableVideoTrack(VideoStreamTrack):
         self._index = max(self._index, int((now - self._start) * self.fps))
         await asyncio.sleep(max(0, self._start + self._index / self.fps - now))
 
+        await self._active.wait()
         if self.readyState != "live":
             raise MediaStreamError
 
@@ -184,17 +210,3 @@ class SwitchableVideoTrack(VideoStreamTrack):
 
         self._index += 1
         return frame
-'''
-example usage:
-    camera = CameraSource().start()
-    rtc = RobotRTC(video_source=camera)
-    await rtc.connect()
-both cameras in one video:
-    usb = CameraSource(source=0, backend="opencv").start()
-    ribbon = CameraSource(backend="picamera2").start()
-    rtc = RobotRTC(video_source=SideBySide(usb, ribbon))
-terminate:
-    await rtc.close()
-    await usb.close()
-    await ribbon.close()
-'''
