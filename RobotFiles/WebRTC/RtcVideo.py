@@ -12,6 +12,7 @@ from fractions import Fraction
 import cv2
 import numpy as np
 from aiortc import VideoStreamTrack
+from aiortc.contrib.media import MediaRelay
 from aiortc.mediastreams import MediaStreamError
 from av import CodecContext, VideoFrame
 from av.video.frame import PictureType
@@ -153,16 +154,20 @@ class SideBySide:
         return np.hstack(panels)
 
 
-class SharedVP8:
+class SharedVP8(VideoStreamTrack):
     """One camera read and one VP8 encode per tick, shared by all active senders."""
 
     def __init__(self, source, fps=VIDEO_FPS, width=VIDEO_WIDTH, height=VIDEO_HEIGHT):
+        super().__init__()
         self.source = source
         self.fps = fps
         self.blank = np.zeros((height, width, 3), dtype=np.uint8)
         self.tracks = set()
-        self.task = self.codec = None
-        self.origin = time.monotonic()
+        self.relay = MediaRelay()
+        self.demand = asyncio.Event()
+        self.codec = None
+        self.sequence = 0
+        self.origin = self.next_tick = time.monotonic()
 
     def _encode(self, pts, keyframe, blank_keyframe, allow_blank):
         image = self.source.latest_frame() if self.source is not None else None
@@ -192,71 +197,92 @@ class SharedVP8:
         packets = self.codec.encode(frame)
         return (packets[0] if packets else None), real
 
-    async def _run(self):
-        try:
-            while self.tracks:
-                now = time.monotonic()
-                pts = round((now - self.origin) * 90000)
-                waiting = [t for t in self.tracks if t.need_key and t.packet is None]
+    async def recv(self):
+        # MediaRelay continues pulling even when its last subscriber goes away.
+        while True:
+            await asyncio.sleep(max(0, self.next_tick - time.monotonic()))
+            if not self.tracks:
+                self.codec = None
+            await self.demand.wait()
+            if self.readyState != "live":
+                raise MediaStreamError
+            now = time.monotonic()
+            self.next_tick = now + 1 / self.fps
+            pts = round((now - self.origin) * 90000)
+            waiting = [t for t in self.tracks if t.need_key]
+            try:
                 packet, real = await asyncio.to_thread(
                     self._encode, pts, bool(waiting), any(not t.real_only for t in waiting),
                     any(not t.real_only for t in self.tracks))
-                for track in self.tracks:
-                    if not real and track.real_only:
-                        track.need_key = True
-                    elif packet is not None:
-                        track.publish(packet)
-                await asyncio.sleep(max(0, now + 1 / self.fps - time.monotonic()))
-        except Exception:
-            logger.exception("Shared video encoding failed")
-            for track in list(self.tracks):
-                track.stop()
-        finally:
-            self.codec = self.task = None
+            except Exception as exc:
+                logger.exception("Shared video encoding failed")
+                raise MediaStreamError from exc
+            if not self.tracks or self.readyState != "live":
+                self.codec = None
+                continue
+            if packet is not None:
+                self.sequence += 1
+                packet.opaque = self.sequence, real
+                return packet
+
+    def stop(self):
+        super().stop()
+        self.demand.set()
 
 
 class SwitchableVideoTrack(VideoStreamTrack):
-    """One pending compressed packet per peer. aiortc handles RTP packetization."""
+    """Gate an unbuffered MediaRelay subscription without renegotiating the sender."""
 
     def __init__(self, source=None, width=VIDEO_WIDTH, height=VIDEO_HEIGHT, fps=VIDEO_FPS,
                  *, real_only=False, encoder=None):
         super().__init__()
+        self.owns_encoder = encoder is None
         self.encoder = encoder or SharedVP8(source, fps, width, height)
+        self.proxy = self.encoder.relay.subscribe(self.encoder, buffered=False)
         self.real_only = real_only
-        self.ready = asyncio.Event()
-        self.packet = None
+        self.active = asyncio.Event()
         self.need_key = True
+        self.last = 0
 
     def set_active(self, active):
-        if active and self.readyState == "live":
-            self.encoder.tracks.add(self)
-            if self.encoder.task is None:
-                self.encoder.task = asyncio.create_task(self.encoder._run())
-        else:
-            self.encoder.tracks.discard(self)
-            self.packet = None
-            self.need_key = True
-
-    def publish(self, packet):
-        # A late or stalled peer cannot decode deltas without their reference frames.
-        if self.packet is not None:
-            self.need_key = True
-        if self.need_key and not packet.is_keyframe:
+        if self.readyState != "live" or active == self.active.is_set():
             return
-        self.need_key = False
-        self.packet = packet
-        self.ready.set()
+        if active:
+            self.last = self.encoder.sequence
+            self.need_key = True
+            self.encoder.tracks.add(self)
+            self.encoder.demand.set()
+            self.active.set()
+        else:
+            self.active.clear()
+            self.encoder.tracks.discard(self)
+            if not self.encoder.tracks:
+                self.encoder.demand.clear()
 
     async def recv(self):
-        while self.readyState == "live":
-            await self.ready.wait()
-            self.ready.clear()
-            packet, self.packet = self.packet, None
-            if packet is not None:
-                return packet
-        raise MediaStreamError
+        while True:
+            await self.active.wait()
+            if self.readyState != "live":
+                raise MediaStreamError
+            packet = await self.proxy.recv()
+            seq, real = packet.opaque
+            if not self.active.is_set() or seq <= self.last:
+                continue
+            # VP8 deltas depend on earlier packets. Resync after a drop or placeholder.
+            self.need_key |= seq != self.last + 1
+            self.last = seq
+            if self.real_only and not real:
+                self.need_key = True
+                continue
+            if self.need_key and not packet.is_keyframe:
+                continue
+            self.need_key = False
+            return packet
 
     def stop(self):
         self.set_active(False)
+        self.proxy.stop()
+        if self.owns_encoder:
+            self.encoder.stop()
         super().stop()
-        self.ready.set()
+        self.active.set()

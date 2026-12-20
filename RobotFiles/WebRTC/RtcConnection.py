@@ -680,6 +680,7 @@ class RobotRTC:
             self._closing = True
             self.connected = False
             self._update_video()
+            self.video.stop()
             self._changed.set()
             self._received.set()
             self._close_task = asyncio.create_task(self._close(asyncio.current_task()))
