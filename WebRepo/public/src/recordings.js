@@ -1,4 +1,4 @@
-export function initRecordings(config) {
+export function initRecordings() {
     const byId = id => document.getElementById(id);
     const menu = byId('featureSelect');
     const mode = byId('tbt');
@@ -11,7 +11,6 @@ export function initRecordings(config) {
     const live = byId('goLive');
     const clear = byId('clearVideo');
     let channel, state, timer, dragging = false;
-    let pendingRecord = false;
     let review = false;
     if (location.hash === '#video') menu.value = 'video';
 
@@ -27,17 +26,16 @@ export function initRecordings(config) {
     function render() {
         const duration = state?.duration || 0;
         const replay = state?.position != null;
-        const direct = mode.value === 'Direct_Control';
-        record.disabled = !state && !(direct && config.robotName);
+        record.disabled = !state;
         record.checked = !!state?.enabled;
         status.dataset.active = String(record.checked);
         status.textContent = state?.error || (!state
-            ? direct ? 'Use server mode to manage recordings' : 'Connect through server to record'
+            ? 'Connect to record'
             : state.enabled ? 'Recording · Stops on disconnect'
-            : duration ? 'Recording off' : 'No recordings');
-        if (state && document.activeElement !== step) step.value = state.every;
+            : duration || state.duration == null ? 'Recording off' : 'No recordings');
+        if (state?.every && document.activeElement !== step) step.value = state.every;
         step.disabled = !state;
-        byId('sampleRate').textContent = state ? (30 / state.every).toFixed(1) + ' FPS at 30 FPS input' : '';
+        byId('sampleRate').textContent = state?.every ? (30 / state.every).toFixed(1) + ' FPS at 30 FPS input' : '';
         clear.disabled = slider.disabled = play.disabled = !duration;
         live.disabled = !replay;
         live.textContent = replay ? 'Go live' : 'Live';
@@ -50,21 +48,16 @@ export function initRecordings(config) {
         }
     }
 
-    function reset() {
-        channel = state = null;
+    function cancelSeek() {
         dragging = false;
         clearTimeout(timer);
         timer = null;
-        render();
     }
 
-    function update(connection, data) {
+    function update(connection = null, data = null) {
+        if (!connection) cancelSeek();
         channel = connection;
         state = data;
-        if (pendingRecord) {
-            pendingRecord = false;
-            if (!data.enabled) send('record', {enabled: true});
-        }
         render();
     }
 
@@ -78,9 +71,7 @@ export function initRecordings(config) {
             mode.value = 'Control_Through_Server';
             window.liveWebRTC.refresh();
         } else {
-            clearTimeout(timer);
-            timer = null;
-            dragging = false;
+            cancelSeek();
             send('live');
         }
         mode.closest('label').hidden = review;
@@ -88,18 +79,8 @@ export function initRecordings(config) {
     }
 
     menu.addEventListener('change', selectView);
-    mode.addEventListener('change', () => { pendingRecord = false; render(); });
     record.addEventListener('change', () => {
-        if (mode.value === 'Direct_Control') {
-            record.checked = false;
-            if (!confirm('Switch to server control and turn off Master mode to record? Recording stops on disconnect.')) return;
-            pendingRecord = true;
-            master.checked = false;
-            mode.value = 'Control_Through_Server';
-            window.liveWebRTC.refresh();
-        } else {
-            send('record', {enabled: record.checked});
-        }
+        send('record', {enabled: record.checked});
         record.disabled = true;
     });
     step.addEventListener('change', () => {
@@ -121,9 +102,7 @@ export function initRecordings(config) {
         if (!timer) timer = setTimeout(() => { timer = null; seek(); }, 80);
     });
     slider.addEventListener('change', () => {
-        clearTimeout(timer);
-        timer = null;
-        dragging = false;
+        cancelSeek();
         seek();
     });
     play.addEventListener('click', () => {
@@ -132,7 +111,6 @@ export function initRecordings(config) {
         send('seek', {seconds: restart ? 0 : state.position, play: true});
     });
     live.addEventListener('click', () => send('live'));
-    reset();
-    return {reset, update, selectView, reviewing: () => review || state?.position != null,
-        selectionChanged() { pendingRecord = false; reset(); }};
+    update();
+    return {reset: update, update, selectView, reviewing: () => review || state?.position != null};
 }

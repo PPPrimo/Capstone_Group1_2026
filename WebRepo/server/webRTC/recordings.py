@@ -8,6 +8,7 @@ import logging
 import os
 import sqlite3
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from fractions import Fraction
 from pathlib import Path
@@ -49,8 +50,9 @@ class Archive:
         self.every = 1
         self.start = self.end = 0
         self.error = ""
-        self.previous = None
-        self.lock = asyncio.Lock()
+        # One worker serializes reads, writes and shutdown, including cancelled calls.
+        self.worker = ThreadPoolExecutor(max_workers=1)
+        self.new_session = False
         self._reset_clock()
 
     def _reset_clock(self):
@@ -59,6 +61,8 @@ class Archive:
         self.media_time = self.end
 
     def _open(self):
+        if self.db is not None:
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         db = sqlite3.connect(self.path, check_same_thread=False)
         db.execute("PRAGMA journal_mode=WAL")
@@ -76,106 +80,91 @@ class Archive:
         self._reset_clock()
 
     async def _work(self, fn, *args):
-        # Cancellation must not release the lock while SQLite is still using the connection.
-        task = asyncio.create_task(asyncio.to_thread(fn, *args))
-        try:
-            return await asyncio.shield(task)
-        except asyncio.CancelledError:
-            await task
-            raise
+        return await asyncio.get_running_loop().run_in_executor(self.worker, fn, *args)
 
     async def load(self):
-        async with self.lock:
-            if self.db is None and self.path.exists():
-                try:
-                    await self._work(self._open)
-                except (OSError, sqlite3.Error):
-                    logger.exception("Cannot open video archive")
-                    self.error = "Recordings unavailable. Check server storage."
+        if self.db is None and self.path.exists():
+            try:
+                await self._work(self._open)
+            except (OSError, sqlite3.Error):
+                logger.exception("Cannot open video archive")
+                self.error = "Recordings unavailable. Check server storage."
 
     def _finish_sample(self):
         if self.count and (self.count - 1) % self.every:
-            self.db.execute("UPDATE frames SET until=? WHERE at=?", (self.end, self.previous))
+            self.db.execute("UPDATE frames SET until=? WHERE at=(SELECT MAX(at) FROM frames)", (self.end,))
 
-    def _configure(self, every, clear):
-        if self.db is None:
-            self._open()
+    def _configure(self, every=None, clear=False):
+        self._open()
         with self.db as db:
             if clear:
                 db.execute("DELETE FROM frames")
             else:
                 self._finish_sample()
-            db.execute("UPDATE settings SET every_n=?", (every,))
-        self.every = every
+            if every is not None:
+                db.execute("UPDATE settings SET every_n=?", (every,))
+                self.every = every
         if clear:
             self.start = self.end = 0
-            self._reset_clock()
             self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             self.db.execute("VACUUM")
-        else:
-            self._reset_clock()
+        self._reset_clock()
         self.error = ""
 
     async def configure(self, every, clear=False):
-        async with self.lock:
-            await self._work(self._configure, every, clear)
+        await self._work(self._configure, every, clear)
 
-    def _append(self, frame, captured, at, end):
+    async def ingest(self, frame):
+        await self._work(self._ingest, frame, datetime.now(timezone.utc))
+
+    def _ingest(self, frame, captured):
+        if self.new_session:
+            self.new_session = False
+            self._configure()
+        now = frame.time if frame.pts is not None and frame.time_base else time.monotonic()
+        if self.last_time is not None:
+            delta = now - self.last_time
+            self.media_time += (delta if 0 < delta < 1 else 1 / 30) * 1_000_000
+        self.last_time = now
+        at = round(self.media_time)
+        end = round(self.media_time + 1_000_000 / 30)
         with self.db as db:
-            if frame is not None:
-                data = stamp(frame, captured)
-                if self.count and (self.every != 1 or at != self.end):
-                    db.execute("UPDATE frames SET until=? WHERE at=?", (at, self.previous))
-                db.execute("INSERT INTO frames VALUES (?,?,?)", (at, end, data))
-                self.previous = at
+            if self.count % self.every == 0:
+                db.execute("INSERT INTO frames VALUES (?,?,?)", (at, end, stamp(frame, captured)))
             if end - self.start > WINDOW:
                 db.execute("DELETE FROM frames WHERE at < ?", (end - WINDOW,))
                 self.start = db.execute("SELECT MIN(at) FROM frames").fetchone()[0]
-
-    async def ingest(self, frame):
-        async with self.lock:
-            now = frame.time if frame.pts is not None and frame.time_base else time.monotonic()
-            # Use media time within a session. Never count wall-clock gaps between sessions.
-            if self.last_time is not None:
-                delta = now - self.last_time
-                self.media_time += (delta if 0 < delta < 1 else 1 / 30) * 1_000_000
-            self.last_time = now
-            at = round(self.media_time)
-            end = round(self.media_time + 1_000_000 / 30)
-            sample = self.count % self.every == 0
-            if sample or end - self.start > WINDOW:
-                await self._work(self._append, frame if sample else None, datetime.now(timezone.utc), at, end)
-            self.count += 1
-            self.end = end
-
-    def _read(self, at):
-        row = self.db.execute(
-            "SELECT at, until, jpeg FROM frames WHERE at<=? ORDER BY at DESC LIMIT 1", (at,)
-        ).fetchone()
-        if row is None:
-            return None
-        with Image.open(io.BytesIO(row[2])) as image:
-            until = self.end if row[0] == self.previous else row[1]
-            return row[0], until, VideoFrame.from_image(image)
+        self.count += 1
+        self.end = end
 
     async def read(self, at):
-        async with self.lock:
-            if not self.end:
-                return None
-            return await self._work(self._read, max(self.start, min(at, self.end)))
+        return await self._work(self._read, at)
+
+    def _read(self, at):
+        if not self.end:
+            return None
+        # Each image lasts until the next saved frame, including skipped samples.
+        at, data = self.db.execute(
+            "SELECT at, jpeg FROM frames WHERE at<=? ORDER BY at DESC LIMIT 1", (max(self.start, at),)
+        ).fetchone()
+        until = self.db.execute("SELECT MIN(at) FROM frames WHERE at>?", (at,)).fetchone()[0]
+        with Image.open(io.BytesIO(data)) as image:
+            return at, until or self.end, VideoFrame.from_image(image)
 
     def _close(self):
-        try:
-            with self.db:
-                self._finish_sample()
-        finally:
-            self.db.close()
+        if self.db is not None:
+            try:
+                with self.db:
+                    self._finish_sample()
+            finally:
+                self.db.close()
+                self.db = None
 
     async def close(self):
-        async with self.lock:
-            if self.db is not None:
-                await self._work(self._close)
-                self.db = None
+        if self.worker is not None:
+            await self._work(self._close)
+            self.worker.shutdown(wait=False)
+            self.worker = None
 
 
 class PlaybackTrack(VideoStreamTrack):
@@ -186,17 +175,13 @@ class PlaybackTrack(VideoStreamTrack):
         self.live = live
         self.recording = False
         self.archive = archive
-        self.position = None
-        self.playing = False
         self.changed = asyncio.Event()
         self.origin = time.monotonic()
         self.last_pts = -1
-        self.cached = None
-        self._next = 0
+        self.select()
 
     def select(self, position=None, playing=False):
         self.position, self.playing = position, playing
-        self._next = 0
         self.anchor = time.monotonic()
         self.cached = None
         self.changed.set()
@@ -210,19 +195,11 @@ class PlaybackTrack(VideoStreamTrack):
     async def recv(self):
         while self.readyState == "live":
             self.changed.clear()
-            if self._next > time.monotonic():
-                try:
-                    await asyncio.wait_for(self.changed.wait(), self._next - time.monotonic())
-                    continue
-                except TimeoutError:
-                    pass
             if self.position is None:
                 # A seek must wake the sender even if the live camera has stalled.
                 try:
                     frame = await asyncio.wait_for(self.live.recv(), .15)
                 except TimeoutError:
-                    continue
-                if self.changed.is_set():
                     continue
                 # The live frame is shared with the archive and other subscribers.
                 if self.recording:
@@ -231,11 +208,20 @@ class PlaybackTrack(VideoStreamTrack):
                 else:
                     frame = VideoFrame.from_ndarray(frame.to_ndarray(format="yuv420p"), format="yuv420p")
             else:
+                if self.cached:
+                    # Refresh paused frames for late decoders. A seek wakes us immediately.
+                    remaining = (self.cached[1] - self.cursor()) / 1e6
+                    delay = min(.5, max(1 / 30, remaining)) if self.playing else .5
+                    try:
+                        await asyncio.wait_for(self.changed.wait(), delay)
+                        continue
+                    except TimeoutError:
+                        pass
                 at = self.cursor()
                 if self.playing and at >= self.archive.end:
                     self.select(at)
                     continue
-                if self.cached is None or not self.cached[0] <= at < self.cached[1]:
+                if not self.cached or at >= self.cached[1]:
                     sample = await self.archive.read(at)
                     if self.changed.is_set():
                         continue
@@ -243,10 +229,7 @@ class PlaybackTrack(VideoStreamTrack):
                         self.select()
                         continue
                     self.cached = sample
-                _, until, frame = self.cached
-                # Periodic paused frames let a late decoder obtain a keyframe.
-                delay = min(.5, max(1 / 30, (until - at) / 1_000_000)) if self.playing else .5
-                self._next = time.monotonic() + delay
+                frame = self.cached[2]
             if self.changed.is_set():
                 continue
             self.last_pts = max(self.last_pts + 1, round((time.monotonic() - self.origin) * 90000))

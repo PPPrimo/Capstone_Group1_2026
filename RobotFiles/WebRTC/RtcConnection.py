@@ -64,13 +64,13 @@ class RobotRTC:
     def _update_video(self):
         """Only send on paths with a connected viewer. Share one capture session."""
         relay = self.connected and self._relay_requested
-        if self.video_track is not None:
-            self.video_track.set_active(relay)
         state = self._direct
         direct = False
         if state and state["track"] is not None:
             direct = self._direct_active(state) and state.get("video_ready", False)
             state["track"].set_active(direct)
+        if self.video_track is not None:
+            self.video_track.set_active(relay or (direct and state.get("recording", False)))
         active = relay or direct
         if active != self._capturing:
             self._capturing = active
@@ -328,7 +328,7 @@ class RobotRTC:
         if self._closing:
             return
         pc = self.pc = RTCPeerConnection(RTCConfiguration(iceServers=ice_servers))
-        track = self.video_track = SwitchableVideoTrack(self.video_source)
+        track = self.video_track = SwitchableVideoTrack(self.video_source, real_only=True)
         try:
             pc.addTransceiver(track, direction="sendonly")
             self._setup_handlers(pc)
@@ -464,6 +464,13 @@ class RobotRTC:
             state["answer_ack"] = True
         elif identifier == "R_Cnf":
             state["status_ack"] = message["clntCtrl"]
+            channel = state.get("record_channel")
+            if channel and channel.readyState == "open":
+                enabled = message.get("recording", False)
+                if message.get("error"):
+                    state["recording"] = False
+                    self._update_video()
+                channel.send(json.dumps({"enabled": enabled, "error": message.get("error")}))
         elif identifier == "R_Cnl":
             state["cancelled"] = True
             self._update_video()
@@ -482,6 +489,30 @@ class RobotRTC:
 
         @pc.on("datachannel")
         def on_channel(channel): #new
+            if self._direct is state and channel.label == "recordings":
+                state["record_channel"] = channel
+
+                def record(enabled):
+                    if self._direct is not state:
+                        return
+                    state["recording"] = enabled
+                    state["status_ack"] = None
+                    state["changed"].set()
+                    self._update_video()
+
+                @channel.on("message")
+                def on_record(raw):
+                    if self._direct_active(state) and state.get("video_ready"):
+                        try:
+                            command = json.loads(raw)
+                        except ValueError:
+                            return
+                        if isinstance(command, dict) and command.get("action") == "record":
+                            record(command.get("enabled") is True)
+
+                channel.on("close", lambda: record(False))
+                record(False)
+                return
             if self._direct is not state or channel.label != "teleop" or state["channel"] is not None:
                 channel.close()
                 return
@@ -529,8 +560,10 @@ class RobotRTC:
                     disconnected_at = None
                     state["established"] = True
                     if state["status_ack"] != "T": #server has not confirmed full connection
-                        self._send_auxiliary(self._direct_message(state, "R_Sts", clntCtrl="T"))
+                        self._send_auxiliary(self._direct_message(state, "R_Sts", clntCtrl="T", recording=state.get("recording", False)))
                 elif state["established"]:
+                    state["recording"] = False
+                    state["status_ack"] = None
                     disconnected_at = disconnected_at or time.monotonic()
                     if time.monotonic() - disconnected_at >= 5:
                         break

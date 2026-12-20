@@ -168,6 +168,10 @@ class RobotSession:
             raise ValueError("Control message exceeds 16 KiB")
         return payload
     
+    def _confirm_status(self, state, error=None):
+        self.send_auxiliary({"ident": "R_Cnf", "ngoID": state["id"], "sessID": self.session_id,
+                             "clntCtrl": self.client_ctrl, "recording": state["recording"], "error": error})
+
     def _receive_auxiliary(self, payload):
         if self._closing:
             return
@@ -189,7 +193,11 @@ class RobotSession:
             if status == "T" and not state["answer"].done():
                 raise ValueError("Robot reported connected before answering")
             self.client_ctrl = status
-            self.send_auxiliary({"ident": "R_Cnf", "ngoID": state["id"], "sessID": self.session_id, "clntCtrl": status})
+            recording = status == "T" and message.get("recording") is True
+            if recording and not state.get("recording"):
+                self.archive.new_session = True
+            state["recording"] = recording
+            self._confirm_status(state)
             if status == "T":
                 state["connected"].set()
             else:
@@ -280,13 +288,20 @@ class RobotSession:
             while True:
                 frame = await proxy.recv()
                 recorder = self.recorder
-                if recorder and recorder.is_active():
-                    try:
-                        await self.archive.ingest(frame)
-                    except Exception:
-                        logger.exception("Recording stopped")
-                        self.archive.error = "Recording stopped. Check server storage."
+                direct = self.direct_pending
+                direct_recording = direct and not direct.get("ended") and direct.get("recording")
+                if not (direct_recording or (recorder and recorder.is_active())):
+                    continue
+                try:
+                    await self.archive.ingest(frame)
+                except Exception:
+                    logger.exception("Recording stopped")
+                    self.archive.error = "Recording stopped. Check server storage."
+                    if recorder:
                         recorder._update_viewer(False)
+                    if direct_recording:
+                        direct["recording"] = False
+                        self._confirm_status(direct, self.archive.error)
         except MediaStreamError:
             pass
         finally:

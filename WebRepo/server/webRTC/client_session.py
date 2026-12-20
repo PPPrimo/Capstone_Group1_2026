@@ -55,8 +55,7 @@ class ClientSession:
             self.connected = state == "connected" and not self._closing
             if self._closing:
                 return
-            if self._video_track is not None:
-                self._update_viewer()
+            self._update_viewer()
             if state == "connected" and self._disconnect_task is not None:
                 self._disconnect_task.cancel()
             elif state == "disconnected" and self._disconnect_task is None:
@@ -81,11 +80,10 @@ class ClientSession:
         track = self._video_track
         if track is None:
             return
-        if not self.connected:
-            recording = False
-        if recording is not None:
-            track.recording = recording
-            if recording:
+        if not self.connected or recording is not None:
+            track.recording = self.connected and recording
+            if track.recording:
+                self.robot.archive.new_session = True
                 self.robot.recorder = self
             elif self.robot.recorder is self:
                 self.robot.recorder = None
@@ -116,8 +114,6 @@ class ClientSession:
                 msg = json.loads(raw)
                 action = msg["action"]
                 if action == "record" and type(msg["enabled"]) is bool:
-                    if msg["enabled"]:
-                        await archive.configure(archive.every)
                     self._update_viewer(msg["enabled"] and self.is_active() and channel.readyState == "open")
                     continue
                 elif action == "sample" and type(msg["every"]) is int and 1 <= msg["every"] <= 300:
@@ -175,8 +171,7 @@ class ClientSession:
             return False
         self._video_track = PlaybackTrack(track, self.robot.archive)
         self.pc.addTrack(self._video_track)  # The negotiating caller closes this session on failure.
-        if self.connected:
-            self.robot.set_video_viewer(self.client_id, True)
+        self._update_viewer()
         return True
 
     def start_task(self, name: str, coroutine: Coroutine) -> asyncio.Task:
@@ -202,8 +197,7 @@ class ClientSession:
         if self._close_task is None:
             self._closing = True
             self.connected = False
-            if self._video_track is not None:
-                self._update_viewer()
+            self._update_viewer()
             self._close_task = asyncio.create_task(self._close())
             self._close_task.add_done_callback(self._close_done)
         return self._close_task

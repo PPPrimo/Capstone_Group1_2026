@@ -159,15 +159,16 @@ class SwitchableVideoTrack(VideoStreamTrack):
     This track does not own or close the source; the caller manages its lifetime.
     Set the source from the RTC event loop. No SDP renegotiation is required.
     """
-    def __init__(self, source=None, width=VIDEO_WIDTH, height=VIDEO_HEIGHT, fps=VIDEO_FPS):
+    def __init__(self, source=None, width=VIDEO_WIDTH, height=VIDEO_HEIGHT, fps=VIDEO_FPS, *, real_only=False):
         super().__init__()
         if width <= 0 or height <= 0 or width % 2 or height % 2 or not 0 < fps <= 120:
             raise ValueError("Use positive even dimensions and FPS between 0 and 120")
         self.source = source
+        self.real_only = real_only
         self.width, self.height, self.fps = width, height, fps
         self._blank = np.zeros((height, width, 3), dtype=np.uint8)
-        self._start = None
-        self._index = 0
+        self._origin = time.monotonic()
+        self._next = self._origin
         self._active = asyncio.Event()
 
     def set_active(self, active):
@@ -181,23 +182,17 @@ class SwitchableVideoTrack(VideoStreamTrack):
         self._active.set()  # Wake a paused sender so recv can exit.
 
     async def recv(self):
-        await self._active.wait()
-        if self.readyState != "live":
-            raise MediaStreamError
+        while True:
+            await asyncio.sleep(max(0, self._next - time.monotonic()))
+            await self._active.wait()
+            if self.readyState != "live":
+                raise MediaStreamError
+            now = time.monotonic()
+            self._next = now + 1 / self.fps
+            image = self.source.latest_frame() if self.source is not None else None
+            if image is not None or not self.real_only:
+                break
 
-        now = time.monotonic()
-        if self._start is None:
-            self._start = now
-        self._index = max(self._index, int((now - self._start) * self.fps))
-        await asyncio.sleep(max(0, self._start + self._index / self.fps - now))
-
-        await self._active.wait()
-        if self.readyState != "live":
-            raise MediaStreamError
-
-        image = self.source.latest_frame() if self.source is not None else None
-
-        # Show the timestamp when no fresh camera frame is available.
         if image is None:
             image = self._blank.copy()
             timestamp = datetime.now().strftime("%H:%M:%S.%f")[:-3]
@@ -205,8 +200,7 @@ class SwitchableVideoTrack(VideoStreamTrack):
                         1.0, (255, 255, 255), 2, cv2.LINE_AA)
 
         frame = VideoFrame.from_ndarray(image, format="bgr24").reformat(format="yuv420p")
-        frame.pts = round(self._index * 90000 / self.fps)
+        frame.pts = round((now - self._origin) * 90000)
         frame.time_base = Fraction(1, 90000)
 
-        self._index += 1
         return frame
