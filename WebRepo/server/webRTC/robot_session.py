@@ -12,6 +12,7 @@ from aiortc.contrib.media import MediaRelay
 from aiortc.exceptions import InvalidStateError
 from aiortc.mediastreams import MediaStreamError
 from .ice_config import peer_configuration
+from .recordings import Archive
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +48,9 @@ class RobotSession:
         self.last_control_message: str | bytes | None = None
         self.session_id = uuid.uuid4().hex
         self.video_ready = asyncio.Event()
+        self.archive = Archive(robot_id, robot_role)
         self._video_viewers = set()
+        self.recorder = None
         self._viewer_update_pending = False
         self._video_changed = asyncio.Event()
         self._disconnect_task: asyncio.Task | None = None
@@ -271,11 +274,19 @@ class RobotSession:
 
 # video functions
     async def _drain_video(self, track):
-        # Drain in-flight frames when a viewer leaves.
+        # The relay drops stale frames while disk work runs off the event loop.
         proxy = self.relay.subscribe(track, buffered=False)
         try:
             while True:
-                await proxy.recv()
+                frame = await proxy.recv()
+                recorder = self.recorder
+                if recorder and recorder.is_active():
+                    try:
+                        await self.archive.ingest(frame)
+                    except Exception:
+                        logger.exception("Recording stopped")
+                        self.archive.error = "Recording stopped. Check server storage."
+                        recorder._update_viewer(False)
         except MediaStreamError:
             pass
         finally:
@@ -349,6 +360,7 @@ class RobotSession:
                 timer.cancel()
                 await asyncio.gather(timer, return_exceptions=True)
             await self.cancel_tasks()
+            await self.archive.close()
         finally:
             try:
                 await self.pc.close()

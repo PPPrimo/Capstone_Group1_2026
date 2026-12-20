@@ -1,6 +1,7 @@
 const frame = document.getElementById('panelFrame');
 const pages = {
   feature1: './feature1.html',
+  video: './feature1.html#video',
   feature2: './feature2.html',
   feature3: './feature3.html',
 };
@@ -14,6 +15,7 @@ frame.addEventListener('load', async () => {
   if (!menu) return; // The initial blank frame or a login redirect has no feature menu.
   menu.addEventListener('change', () => {
     frame.title = menu.selectedOptions[0].textContent;
+    if (frame.contentDocument.getElementById('remoteVideo') && ['feature1', 'video'].includes(menu.value)) return;
     frame.src = pages[menu.value];
   });
   const user = await account;

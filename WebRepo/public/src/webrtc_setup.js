@@ -1,5 +1,6 @@
-import { initLiveWebRTC } from '/api/webrtc/live_webrtc.js?v=20261201-1';
+import { initLiveWebRTC } from '/api/webrtc/live_webrtc.js?v=20261219-1';
 import { initSerialLeader } from './leader_serial.js?v=20261217-1';
+import { initRecordings } from './recordings.js?v=20261219-1';
 
 const CONFIG = {
     robotName: '',
@@ -7,7 +8,9 @@ const CONFIG = {
 };
 
 function init() {
+    const recordings = initRecordings(CONFIG);
     initLiveWebRTC(CONFIG, {
+        recordings,
         el: document.getElementById('liveData'),
         toggle: document.getElementById('tbt'),
         retry: document.getElementById('retryConnection'),
@@ -16,6 +19,7 @@ function init() {
         video: document.getElementById('remoteVideo')
     });
 
+    recordings.selectView();
     const name = document.getElementById('robotName');
     const role = document.getElementById('robotRole');
     const status = document.getElementById('robotStatus');
@@ -54,7 +58,10 @@ function init() {
         status.textContent = robot ? {
             connected: 'Connected', lost: 'Lost — waiting for recovery...', confirmed_lost: 'Confirmed lost'
         }[robot.status] : (robots.length ? 'Select a robot and role.' : 'Waiting for a robot to connect...');
-        if (changed) window.liveWebRTC.refresh();
+        if (changed) {
+            recordings.selectionChanged();
+            window.liveWebRTC.refresh();
+        }
     }
 
     function updateRoles() {

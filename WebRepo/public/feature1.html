@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Remote Control</title>
   <link rel="stylesheet" href="./assets/base.css?v=20261104-1" />
-  <link rel="stylesheet" href="./assets/feature1.css?v=20261103-1" />
+  <link rel="stylesheet" href="./assets/feature1.css?v=20261219-1" />
 </head>
 <body>
   <section id="feature1" class="panel">
@@ -13,6 +13,7 @@
       <label for="featureSelect">View
         <select id="featureSelect">
           <option value="feature1" selected>Remote Control</option>
+          <option value="video">Video recordings</option>
           <option value="feature2">Placeholder</option>
           <option value="feature3" hidden>Server Status</option>
         </select>
@@ -33,6 +34,14 @@
       <p id="robotStatus" role="status">Loading robots...</p>
     </div>
 
+    <div id="videoOptions" class="toolbar" hidden>
+      <label for="frameStep">Recording FPS · 1 frame in
+        <input id="frameStep" type="number" min="1" max="300" step="1" value="1" disabled>
+      </label>
+      <span id="sampleRate"></span>
+      <span>Latest 24 hours of footage · UTC</span>
+      <button id="clearVideo" type="button" class="leader-button" disabled>Clear recordings</button>
+    </div>
     <!-- Main content region -->
     <div id="feature1_middle">
 
@@ -52,6 +61,13 @@
 
     </div>
 
+    <div id="timeline" hidden>
+      <button type="button" class="leader-button" id="playVideo" disabled>Play</button>
+      <output id="offset">00:00:00</output>
+      <input type="range" id="seekVideo" min="0" max="0" step="0.01" value="0" aria-label="Recorded time" disabled>
+      <output id="duration">00:00:00</output>
+      <button type="button" class="leader-button" id="goLive" disabled>Live</button>
+    </div>
     <!-- Bottom bar -->
     <div id="feature_1_bottom">
       <button id="leaderConnect" class="leader-button" type="button">Connect leader</button>
@@ -62,12 +78,16 @@
       <label class="connection-toggle" title="Enable sending commands to the robot">
         <input id="masterMode" type="checkbox" role="switch" disabled /> Master mode
       </label>
+      <label class="connection-toggle" title="Record while connected. Disconnecting stops recording.">
+        <input id="recordVideo" type="checkbox" role="switch" disabled /> Record video
+      </label>
+      <span id="recordStatus" role="status"></span>
       <span id="latency" title="Round trip from sending an arm command to receiving the follower's reply">Control RTT: N/A</span>
       <div id="liveData">Waiting for data...</div>
     </div>
 
   </section>
-  <script type="module" src="./src/webrtc_setup.js?v=20261217-1"></script>
+  <script type="module" src="./src/webrtc_setup.js?v=20261219-1"></script>
   <script src="./assets/read_only.js?v=20251222"></script>
 </body>
 </html>

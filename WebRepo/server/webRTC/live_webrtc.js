@@ -1,5 +1,5 @@
 // Browser WebRTC implementation, served through the authenticated module route.
-export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, latency, video }) {
+export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, latency, video, recordings }) {
     if (!el || !toggle || !retry || !master || !latency || !video) {
         throw new Error('Missing WebRTC configuration or page elements.');
     }
@@ -42,6 +42,7 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, latency, vid
         session = null;
         if (!old) return;
 
+        recordings.reset();
         old.abort.abort();
         clearTimeout(old.deadline);
         clearTimeout(old.disconnectTimer);
@@ -206,6 +207,11 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, latency, vid
             //ensures creation of teleop channel
             s.channel = pc.createDataChannel('teleop', { ordered: false, maxRetransmits: 0 });
             setupChannel(s, s.channel);
+            if (!directControl) {
+                const channel = pc.createDataChannel('recordings', { ordered: true });
+                channel.onmessage = whenCurrent(s, event => recordings.update(channel, JSON.parse(event.data)));
+                channel.onclose = whenCurrent(s, () => recordings.reset());
+            }
             //also handles additional channel if remote peer's offer contained it
             pc.ondatachannel = whenCurrent(s, event => setupChannel(s, event.channel));
             pc.ontrack = whenCurrent(s, event => attachVideo(s, event.track));
@@ -311,7 +317,7 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, latency, vid
         },
         sendControl(message) {
             const s = session;
-            if (!master.checked || !current(s) || s.channel?.readyState !== 'open') return false;
+            if (recordings.reviewing() || !master.checked || !current(s) || s.channel?.readyState !== 'open') return false;
             const timestamp = performance.now() / 1000;
             const command = { ...message, timestamp };
             // Carry the gate with each command; teleop is unordered and may drop packets.

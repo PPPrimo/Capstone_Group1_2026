@@ -122,3 +122,30 @@
 
   object-fit: cover;
 }
+
+[hidden] { display: none !important; }
+#videoOptions { background: #292929; font-size: .92rem; color: #ddd; padding-right: 1.5rem; }
+#frameStep {
+  width: 4.3rem; padding: .45rem; border: 1px solid #666; border-radius: 6px;
+  color-scheme: dark; background: #1c1c1c; color: white; font: inherit;
+}
+#clearVideo { margin-left: auto; color: #ffadad; }
+#timeline {
+  display: flex; align-items: center; flex-wrap: wrap; gap: .8rem;
+  padding: .8rem 1.5rem; color: #fff; background: #15191e;
+  font-variant-numeric: tabular-nums;
+}
+#seekVideo { flex: 1; min-width: 7rem; accent-color: #63afff; cursor: pointer; }
+#playVideo { min-width: 5rem; }
+#recordVideo:checked { background: #ce3546; }
+#recordStatus { font-size: .88rem; color: #cbd5e1; }
+#recordStatus[data-active="true"] { color: #ffb3b3; }
+#recordVideo:disabled { cursor: default; opacity: .55; }
+#remoteVideo { object-fit: contain; }
+#feature1.review #leaderConnect, #feature1.review #leaderStatus,
+#feature1.review label:has(#masterMode), #feature1.review #latency { display: none; }
+@media (max-width: 600px) {
+  #timeline { gap: .45rem; padding: .55rem; }
+  #seekVideo { order: -1; flex-basis: 100%; }
+  #goLive { margin-left: auto; }
+}
