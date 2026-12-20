@@ -8,10 +8,10 @@ import uuid
 from urllib.parse import quote, urlsplit
 
 import aiohttp
-from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription
+from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCRtpSender, RTCSessionDescription
 from aiortc.exceptions import InvalidStateError
 
-from .RtcVideo import SwitchableVideoTrack
+from .RtcVideo import SharedVP8, SwitchableVideoTrack
 
 logger = logging.getLogger(__name__)
 OFFER_TIMEOUT = 20
@@ -41,7 +41,7 @@ class RobotRTC:
         self.operator_command = None
         self._last_command = None
         self.video_track = None
-        self.video_source = video_source
+        self.video = SharedVP8(video_source)
         self._on_video_active = on_video_active
         self._capturing = False
         self._relay_requested = False
@@ -81,11 +81,16 @@ class RobotRTC:
         """Attach an already-started source, or None for blank video. Caller owns it."""
         if source is not None and not callable(getattr(source, "latest_frame", None)):
             raise TypeError("Video source must provide nonblocking latest_frame()")
-        self.video_source = source
-        if self.video_track is not None:
-            self.video_track.source = source
-        if self._direct is not None and self._direct.get("track") is not None:
-            self._direct["track"].source = source
+        self.video.source = source
+
+    def _add_video(self, pc, *, real_only=False):
+        track = SwitchableVideoTrack(encoder=self.video, real_only=real_only)
+        transceiver = pc.addTransceiver(track, direction="sendonly")
+        transceiver.setCodecPreferences([
+            c for c in RTCRtpSender.getCapabilities("video").codecs
+            if c.mimeType in ("video/VP8", "video/rtx")
+        ])
+        return track
 
     async def connect(self, timeout=90): #reviewed
         #safety handler for connect
@@ -328,9 +333,8 @@ class RobotRTC:
         if self._closing:
             return
         pc = self.pc = RTCPeerConnection(RTCConfiguration(iceServers=ice_servers))
-        track = self.video_track = SwitchableVideoTrack(self.video_source, real_only=True)
+        track = self.video_track = self._add_video(pc, real_only=True)
         try:
-            pc.addTransceiver(track, direction="sendonly")
             self._setup_handlers(pc)
             await self._negotiate(pc)
             started = time.monotonic()
@@ -502,7 +506,7 @@ class RobotRTC:
 
                 @channel.on("message")
                 def on_record(raw):
-                    if self._direct_active(state) and state.get("video_ready"):
+                    if self._direct_active(state):
                         try:
                             command = json.loads(raw)
                         except ValueError:
@@ -612,15 +616,13 @@ class RobotRTC:
     async def _answer_direct(self, state): #reviewed
         #processes the offer
         pc = state["pc"]
-        await pc.setRemoteDescription(RTCSessionDescription(sdp=state["offer"]["sdp"], type="offer"))
         from aiortc.sdp import SessionDescription
         parsed = SessionDescription.parse(state["offer"]["sdp"])
         #checks if media exists, media not rejected, user able to recieve media
         wants_video = any(m.kind == "video" and m.port != 0 and m.direction in (None, "recvonly", "sendrecv") for m in parsed.media)
         if wants_video:
-            track = state["track"] = SwitchableVideoTrack(self.video_source)
-            # One source per connection; the server keeps its independent track.
-            pc.addTrack(track)
+            state["track"] = self._add_video(pc)
+        await pc.setRemoteDescription(RTCSessionDescription(sdp=state["offer"]["sdp"], type="offer"))
         await pc.setLocalDescription(await pc.createAnswer())
         state["video_negotiated"] = not wants_video or any(t.kind == "video" and t.currentDirection in ("sendonly", "sendrecv") and t.sender.track is not None for t in pc.getTransceivers())
         if not state["video_negotiated"]:

@@ -208,8 +208,9 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, latency, vid
             s.channel = pc.createDataChannel('teleop', { ordered: false, maxRetransmits: 0 });
             setupChannel(s, s.channel);
             const channel = pc.createDataChannel('recordings', { ordered: true });
+            channel.onopen = whenCurrent(s, () => recordings.update(channel));
             channel.onmessage = whenCurrent(s, event => recordings.update(channel, JSON.parse(event.data)));
-            channel.onclose = whenCurrent(s, () => recordings.reset());
+            channel.onclose = whenCurrent(s, () => recordings.update(channel));
             //also handles additional channel if remote peer's offer contained it
             pc.ondatachannel = whenCurrent(s, event => setupChannel(s, event.channel));
             pc.ontrack = whenCurrent(s, event => attachVideo(s, event.track));

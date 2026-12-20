@@ -26,13 +26,15 @@ export function initRecordings() {
     function render() {
         const duration = state?.duration || 0;
         const replay = state?.position != null;
-        record.disabled = !state;
+        record.disabled = channel?.readyState !== 'open';
         record.checked = !!state?.enabled;
         status.dataset.active = String(record.checked);
-        status.textContent = state?.error || (!state
-            ? 'Connect to record'
-            : state.enabled ? 'Recording · Stops on disconnect'
-            : duration || state.duration == null ? 'Recording off' : 'No recordings');
+        if (!channel) status.textContent = 'Connect to record';
+        else if (record.disabled) status.textContent = 'Recording channel closed';
+        else if (!state) status.textContent = 'Ready to record';
+        else if (state.error) status.textContent = state.error;
+        else if (state.enabled) status.textContent = 'Recording · Stops on disconnect';
+        else status.textContent = state.duration === 0 ? 'No recordings' : 'Recording off';
         if (state?.every && document.activeElement !== step) step.value = state.every;
         step.disabled = !state;
         byId('sampleRate').textContent = state?.every ? (30 / state.every).toFixed(1) + ' FPS at 30 FPS input' : '';
@@ -81,7 +83,7 @@ export function initRecordings() {
     menu.addEventListener('change', selectView);
     record.addEventListener('change', () => {
         send('record', {enabled: record.checked});
-        record.disabled = true;
+        status.textContent = record.checked ? 'Waiting for recording confirmation' : 'Waiting for stop confirmation';
     });
     step.addEventListener('change', () => {
         if (!step.value || !step.reportValidity()) {
