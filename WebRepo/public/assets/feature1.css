@@ -35,6 +35,12 @@
   color: white;
 }
 
+.connection-switches {
+  display: flex;
+  align-items: center;
+  gap: 1.5rem;
+}
+
 .robot-selector,
 .connection-toggle {
   display: inline-flex;
@@ -73,6 +79,14 @@
 
 @media (max-width: 700px) {
   #feature_1_bottom { padding-right: 1.5rem; padding-bottom: 3rem; }
+  .connection-switches { gap: 1rem; }
+}
+
+@media (max-width: 560px) {
+  #feature_1_bottom { padding-inline: .75rem; }
+  .connection-switches { gap: .75rem; font-size: .875rem; }
+  .connection-toggle { gap: .3rem; }
+  .switch-detail { display: none; }
 }
 
 /*middle layout*/

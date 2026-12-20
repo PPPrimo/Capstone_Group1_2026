@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Remote Control</title>
   <link rel="stylesheet" href="./assets/base.css?v=20261104-1" />
-  <link rel="stylesheet" href="./assets/feature1.css?v=20261219-1" />
+  <link rel="stylesheet" href="./assets/feature1.css?v=20261220-1" />
 </head>
 <body>
   <section id="feature1" class="panel">
@@ -72,15 +72,17 @@
     <div id="feature_1_bottom">
       <button id="leaderConnect" class="leader-button" type="button">Connect leader</button>
       <span id="leaderStatus" role="status">No local leader connected.</span>
-      <label class="connection-toggle" title="Retry failed connections until one succeeds">
-        <input id="retryConnection" type="checkbox" role="switch" checked /> Retry connection
-      </label>
-      <label class="connection-toggle" title="Enable sending commands to the robot">
-        <input id="masterMode" type="checkbox" role="switch" disabled /> Master mode
-      </label>
-      <label class="connection-toggle" title="Record while connected. Disconnecting stops recording.">
-        <input id="recordVideo" type="checkbox" role="switch" disabled /> Record video
-      </label>
+      <div class="connection-switches">
+        <label class="connection-toggle" title="Retry failed connections until one succeeds">
+          <input id="retryConnection" type="checkbox" role="switch" checked /> <span>Retry<span class="switch-detail"> connection</span></span>
+        </label>
+        <label class="connection-toggle" title="Enable sending commands to the robot">
+          <input id="masterMode" type="checkbox" role="switch" disabled /> <span>Master<span class="switch-detail"> mode</span></span>
+        </label>
+        <label class="connection-toggle" title="Record while connected. Disconnecting stops recording.">
+          <input id="recordVideo" type="checkbox" role="switch" disabled /> <span>Record<span class="switch-detail"> video</span></span>
+        </label>
+      </div>
       <span id="recordStatus" role="status"></span>
       <span id="latency" title="Round trip from sending an arm command to receiving the follower's reply">Control RTT: N/A</span>
       <div id="liveData">Waiting for data...</div>
