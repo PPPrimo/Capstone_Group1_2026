@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import uuid
+from urllib.parse import urlsplit
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from server.auth import UserManager
 from fastapi_users_db_sqlalchemy import SQLAlchemyUserDatabase
 from .webRTC_manager import WebRTCManager
 from .offer_processor import RTCOfferProcessor
+from .recordings import Archive, catalog, playback
 from .ice_config import ice_credentials, turn_settings
 
 logger = logging.getLogger(__name__)
@@ -91,6 +93,30 @@ async def _ws_authenticate(websocket: WebSocket, robot=False, cookie_only=False)
             strategy = JWTStrategy(secret=JWT_SECRET, lifetime_seconds=COOKIE_MAX_AGE)
             user = await strategy.read_token(token, UserManager(user_db))
         return user if user is not None and user.is_active else None
+
+
+@webRTC_router.get("/api/webrtc/recordings")
+def recording_list(user: User = Depends(current_active_user)):
+    return catalog(user.id)
+
+
+@webRTC_router.websocket("/api/webrtc/recordings")
+async def recording_view(websocket: WebSocket, name: str, role: str):
+    if urlsplit(websocket.headers.get("origin", "")).netloc != websocket.headers.get("host"):
+        await websocket.close(code=4403)
+        return
+    user = await _ws_authenticate(websocket, cookie_only=True)
+    if user is None:
+        await websocket.close(code=4401)
+        return
+    await websocket.accept()
+    archive = Archive(f"{user.id}_{name}", role)
+    try:
+        await playback(websocket, archive)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        await archive.close()
 
 
 @webRTC_router.websocket("/api/webrtc/robots")

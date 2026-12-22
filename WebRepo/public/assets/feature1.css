@@ -139,10 +139,12 @@
 
 [hidden] { display: none !important; }
 #videoOptions { background: #292929; font-size: .92rem; color: #ddd; padding-right: 1.5rem; }
-#frameStep {
+#archivePicker { display: flex; gap: .8rem; align-items: center; flex-wrap: wrap; }
+#archivePicker input, #frameStep {
   width: 4.3rem; padding: .45rem; border: 1px solid #666; border-radius: 6px;
   color-scheme: dark; background: #1c1c1c; color: white; font: inherit;
 }
+#archivePicker input { width: 9rem; }
 #clearVideo { margin-left: auto; color: #ffadad; }
 #timeline {
   display: flex; align-items: center; flex-wrap: wrap; gap: .8rem;
@@ -156,8 +158,8 @@
 #recordStatus[data-active="true"] { color: #ffb3b3; }
 #recordVideo:disabled { cursor: default; opacity: .55; }
 #remoteVideo { object-fit: contain; }
-#feature1.review #leaderConnect, #feature1.review #leaderStatus,
-#feature1.review label:has(#masterMode), #feature1.review #latency { display: none; }
+#archiveFrame { display: block; width: 100%; height: 100%; object-fit: contain; }
+#feature1.review :is(.robot-selector, #robotStatus, #feature_1_bottom, #remoteVideo) { display: none; }
 @media (max-width: 600px) {
   #timeline { gap: .45rem; padding: .55rem; }
   #seekVideo { order: -1; flex-basis: 100%; }

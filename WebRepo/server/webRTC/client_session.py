@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from aiortc import RTCPeerConnection, RTCDataChannel
 from aiortc.exceptions import InvalidStateError
 from .ice_config import peer_configuration
-from .recordings import PlaybackTrack
+from .recordings import LiveTrack
 
 if TYPE_CHECKING:
     from .robot_session import RobotSession
@@ -87,7 +87,7 @@ class ClientSession:
                 self.robot.recorder = self
             elif self.robot.recorder is self:
                 self.robot.recorder = None
-        self.robot.set_video_viewer(self.client_id, self.connected and (track.position is None or track.recording))
+        self.robot.set_video_viewer(self.client_id, self.connected)
 
     def _queue_video_command(self, raw):
         if isinstance(raw, str) and len(raw) <= 256 and not self._video_commands.full():
@@ -99,13 +99,7 @@ class ClientSession:
         await archive.load()
         while not self._closing and channel.readyState != "closed":
             if channel.readyState == "open" and channel.bufferedAmount < 16384:
-                at = track.cursor()
-                channel.send(json.dumps({
-                    "enabled": track.recording, "every": archive.every,
-                    "duration": (archive.end - archive.start) / 1e6,
-                    "position": None if at is None else (at - archive.start) / 1e6,
-                    "playing": track.playing, "error": archive.error,
-                }))
+                channel.send(json.dumps({"enabled": track.recording, "error": archive.error}))
             try:
                 raw = await asyncio.wait_for(self._video_commands.get(), .5)
             except TimeoutError:
@@ -115,32 +109,11 @@ class ClientSession:
                 action = msg["action"]
                 if action == "record" and type(msg["enabled"]) is bool:
                     self._update_viewer(msg["enabled"] and self.is_active() and channel.readyState == "open")
-                    continue
-                elif action == "sample" and type(msg["every"]) is int and 1 <= msg["every"] <= 300:
-                    await archive.configure(msg["every"])
-                elif action == "clear":
-                    self._update_viewer(False)
-                    await archive.configure(archive.every, clear=True)
-                    track.select()
-                elif action == "live":
-                    track.select()
-                elif action == "pause" and track.position is not None:
-                    track.select(track.cursor())
-                elif action == "seek" and archive.end:
-                    offset = round(float(msg["seconds"]) * 1e6)
-                    at = max(archive.start, min(archive.start + offset, archive.end))
-                    track.select(at, msg.get("play") is True)
-                else:
-                    continue
-            except (ValueError, KeyError, TypeError, OverflowError):
+            except (ValueError, KeyError, TypeError):
                 continue
-            except Exception:
-                logger.exception("Recording command failed")
-                archive.error = "Could not update recordings. Check server storage."
-            self._update_viewer()
 
     def _receive_control(self, message):
-        if not self.is_active() or (self._video_track and self._video_track.position is not None):
+        if not self.is_active():
             return
         try:
             control = json.loads(message)
@@ -169,7 +142,7 @@ class ClientSession:
         track = self.robot.get_video_track()
         if track is None:
             return False
-        self._video_track = PlaybackTrack(track, self.robot.archive)
+        self._video_track = LiveTrack(track)
         self.pc.addTrack(self._video_track)  # The negotiating caller closes this session on failure.
         self._update_viewer()
         return True

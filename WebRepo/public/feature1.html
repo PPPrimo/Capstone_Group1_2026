@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Remote Control</title>
   <link rel="stylesheet" href="./assets/base.css?v=20261104-1" />
-  <link rel="stylesheet" href="./assets/feature1.css?v=20261220-1" />
+  <link rel="stylesheet" href="./assets/feature1.css?v=20261222-1" />
 </head>
 <body>
   <section id="feature1" class="panel">
@@ -31,11 +31,19 @@
           <option value="None" selected>None</option>
         </select>
       </label>
+      <form id="archivePicker" hidden>
+        <label>Robot name <input id="archiveName" list="archiveNames" required></label>
+        <datalist id="archiveNames"></datalist>
+        <label>Robot role <input id="archiveRole" list="archiveRoles" required></label>
+        <datalist id="archiveRoles"></datalist>
+        <button class="leader-button">Open</button>
+        <span id="archiveStatus" role="status"></span>
+      </form>
       <p id="robotStatus" role="status">Loading robots...</p>
     </div>
 
     <div id="videoOptions" class="toolbar" hidden>
-      <label for="frameStep">Recording FPS · 1 frame in
+      <label for="frameStep">Playback · Show 1 frame in
         <input id="frameStep" type="number" min="1" max="300" step="1" value="1" disabled>
       </label>
       <span id="sampleRate"></span>
@@ -48,6 +56,7 @@
       <div id="feature1_middle_middle">
 
         <div class="video-container">
+          <canvas id="archiveFrame" hidden></canvas>
           <video
             id="remoteVideo"
             autoplay
@@ -64,9 +73,8 @@
     <div id="timeline" hidden>
       <button type="button" class="leader-button" id="playVideo" disabled>Play</button>
       <output id="offset">00:00:00</output>
-      <input type="range" id="seekVideo" min="0" max="0" step="0.01" value="0" aria-label="Recorded time" disabled>
+      <input type="range" id="seekVideo" min="0" max="0" step="1" value="0" aria-label="Recorded time" disabled>
       <output id="duration">00:00:00</output>
-      <button type="button" class="leader-button" id="goLive" disabled>Live</button>
     </div>
     <!-- Bottom bar -->
     <div id="feature_1_bottom">
@@ -89,7 +97,7 @@
     </div>
 
   </section>
-  <script type="module" src="./src/webrtc_setup.js?v=20261220-3"></script>
+  <script type="module" src="./src/webrtc_setup.js?v=20261222-1"></script>
   <script src="./assets/read_only.js?v=20251222"></script>
 </body>
 </html>

@@ -17,7 +17,7 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, latency, vid
     let guardTime = 0;        // when it arrived (ms)
 
     function enabled() {
-        return CONFIG.robotName && CONFIG.robotRole && toggle.value !== 'None' && !paused && !authBlocked;
+        return !recordings.reviewing() && CONFIG.robotName && CONFIG.robotRole && toggle.value !== 'None' && !paused && !authBlocked;
     }
 
     function current(s) {

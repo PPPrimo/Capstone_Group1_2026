@@ -1,6 +1,6 @@
-import { initLiveWebRTC } from '/api/webrtc/live_webrtc.js?v=20261220-3';
+import { initLiveWebRTC } from '/api/webrtc/live_webrtc.js?v=20261222-1';
 import { initSerialLeader } from './leader_serial.js?v=20261217-1';
-import { initRecordings } from './recordings.js?v=20261220-3';
+import { initRecordings } from './recordings.js?v=20261222-1';
 
 const CONFIG = {
     robotName: '',
@@ -26,7 +26,7 @@ function init() {
     const mode = document.getElementById('tbt');
     const master = document.getElementById('masterMode');
     const leader = initSerialLeader(() => {
-        if (CONFIG.robotName && mode.value === 'None') {
+        if (!recordings.reviewing() && CONFIG.robotName && mode.value === 'None') {
             mode.value = 'Direct_Control';
             window.liveWebRTC.refresh();
         }
@@ -54,7 +54,7 @@ function init() {
         const changed = CONFIG.robotName !== previousName || CONFIG.robotRole !== previousRole;
         mode.disabled = master.disabled = !connected;
         if (!connected) master.checked = false;
-        if (changed && connected && leader.connected() && mode.value === 'None') mode.value = 'Direct_Control';
+        if (!recordings.reviewing() && changed && connected && leader.connected() && mode.value === 'None') mode.value = 'Direct_Control';
         status.textContent = robot ? {
             connected: 'Connected', lost: 'Lost — waiting for recovery...', confirmed_lost: 'Confirmed lost'
         }[robot.status] : (robots.length ? 'Select a robot and role.' : 'Waiting for a robot to connect...');
@@ -70,7 +70,7 @@ function init() {
     }
 
     function connectStatus() {
-        if (paused || socket) return;
+        if (paused || socket || recordings.reviewing()) return;
         const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
         socket = new WebSocket(`${protocol}//${location.host}/api/webrtc/robots`);
         socket.onmessage = event => {
@@ -93,6 +93,10 @@ function init() {
         };
     }
 
+    document.getElementById('featureSelect').addEventListener('change', () => {
+        if (recordings.reviewing()) socket?.close();
+        else connectStatus();
+    });
     name.addEventListener('change', updateRoles);
     role.addEventListener('change', selectionChanged);
     window.addEventListener('pagehide', () => {
