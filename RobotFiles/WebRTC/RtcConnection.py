@@ -11,7 +11,7 @@ import aiohttp
 from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCRtpSender, RTCSessionDescription
 from aiortc.exceptions import InvalidStateError
 
-from .RtcVideo import SharedVP8, SwitchableVideoTrack
+from .RtcVideo import SharedVP8, SwitchableVideoTrack, pace_video
 
 logger = logging.getLogger(__name__)
 OFFER_TIMEOUT = 20
@@ -296,6 +296,7 @@ class RobotRTC:
                         if answer.get("request_id", request_id) != request_id:
                             raise RuntimeError("Answer request_id mismatch")
                         await pc.setRemoteDescription(RTCSessionDescription(sdp=answer["sdp"], type="answer"))
+                        pace_video(pc)
             # Signaling is intentionally finished here; the peer connection stays alive.
         except aiohttp.WSServerHandshakeError as exc:
             if exc.status in (401, 403):
@@ -624,6 +625,7 @@ class RobotRTC:
             state["track"] = self._add_video(pc)
         await pc.setRemoteDescription(RTCSessionDescription(sdp=state["offer"]["sdp"], type="offer"))
         await pc.setLocalDescription(await pc.createAnswer())
+        pace_video(pc)
         state["video_negotiated"] = not wants_video or any(t.kind == "video" and t.currentDirection in ("sendonly", "sendrecv") and t.sender.track is not None for t in pc.getTransceivers())
         if not state["video_negotiated"]:
             raise RuntimeError("Direct video was not negotiated")

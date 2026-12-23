@@ -24,7 +24,48 @@ VIDEO_WIDTH = 640
 VIDEO_HEIGHT = 480
 VIDEO_FPS = 30
 VIDEO_BITRATE = 500_000
+RTP_SPACING_S = 0.001
+RTP_WINDOW_S = 0.005
 k_videoStale = 1.0  # Seconds before an old frame is treated as missing (frozen video)
+
+
+def pace_video(pc):
+    """Install once after SDP negotiation, when aiortc has selected the bundled transport."""
+    for sender in pc.getSenders():
+        if sender.kind == "video":
+            _pace_sender(sender)
+
+
+def _pace_sender(sender):
+    # aiortc has no public packet pacing hook. Keep this local to the peer.
+    transport = sender.transport
+    send = transport._send_rtp
+    next_frame = sender._next_encoded_frame
+    video_task = None
+    due = spacing = 0.0
+
+    async def prepare(codec):
+        nonlocal video_task, due, spacing
+        frame = await next_frame(codec)
+        if frame is not None:
+            video_task = asyncio.current_task()
+            gaps = max(1, len(frame.payloads) - 1)
+            spacing = min(RTP_SPACING_S, RTP_WINDOW_S / gaps)
+            due = time.monotonic()
+        return frame
+
+    async def paced(data):
+        nonlocal due
+        # RTCP and retransmissions run in other tasks on the same transport.
+        if asyncio.current_task() is video_task:
+            delay = due - time.monotonic()
+            due += spacing
+            if delay > 0:
+                await asyncio.sleep(delay)
+        await send(data)
+
+    sender._next_encoded_frame = prepare
+    transport._send_rtp = paced
 
 
 class CameraSource:
@@ -46,7 +87,7 @@ class CameraSource:
     def open(self):
         if self.backend == "picamera2":
             from picamera2 import Picamera2  # Only present on Raspberry Pi OS.
-            self._camera = Picamera2()
+            self._camera = Picamera2(self.source)
             # Picamera2's "RGB888" is stored in BGR order, which is what OpenCV and aiortc expect.
             self._camera.configure(self._camera.create_video_configuration(
                 main={"size": (self.width, self.height), "format": "RGB888"},
@@ -167,7 +208,8 @@ class SharedVP8(VideoStreamTrack):
         self.demand = asyncio.Event()
         self.codec = None
         self.sequence = 0
-        self.origin = self.next_tick = time.monotonic()
+        self.origin = time.monotonic()
+        self.tick = 0
 
     def _encode(self, pts, keyframe, blank_keyframe, allow_blank):
         image = self.source.latest_frame() if self.source is not None else None
@@ -200,15 +242,16 @@ class SharedVP8(VideoStreamTrack):
     async def recv(self):
         # MediaRelay continues pulling even when its last subscriber goes away.
         while True:
-            await asyncio.sleep(max(0, self.next_tick - time.monotonic()))
+            await asyncio.sleep(max(0, self.origin + self.tick / self.fps - time.monotonic()))
             if not self.tracks:
                 self.codec = None
             await self.demand.wait()
             if self.readyState != "live":
                 raise MediaStreamError
-            now = time.monotonic()
-            self.next_tick = now + 1 / self.fps
-            pts = round((now - self.origin) * 90000)
+            # Skip missed slots without shifting the frame clock or sending a backlog.
+            self.tick = max(self.tick, int((time.monotonic() - self.origin) * self.fps))
+            pts = round(self.tick * 90000 / self.fps)
+            self.tick += 1
             waiting = [t for t in self.tracks if t.need_key]
             try:
                 packet, real = await asyncio.to_thread(

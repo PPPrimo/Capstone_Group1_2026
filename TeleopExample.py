@@ -4,6 +4,7 @@ from RobotFiles.Drivers.FollowerArm.FollowerConnection import FollowerConnection
 from RobotFiles.Drivers.LeaderArm import LeaderTeleopConfig, Leader
 from RobotFiles.Drivers.LeaderArm.LeaderLock import LeaderLock
 from RobotFiles.WebRTC import RobotRTC, CameraSource, SideBySide
+from RobotFiles.WebRTC.RtcVideo import CAMERA_BACKEND
 
 from pathlib import Path
 import argparse
@@ -18,6 +19,7 @@ from urllib.parse import quote
 import asyncio
 import logging
 import aiohttp
+import psutil
 from aiortc import RTCPeerConnection, RTCSessionDescription, RTCConfiguration, RTCIceServer
 
 SERVER_URL = os.getenv("PUBLISH_URL", "https://teleopdeck.com/").rstrip("/")
@@ -59,6 +61,20 @@ STATUS_PERIOD = 5.0
 k_readFreq = 10  # (Hz) Python leader command rate and idle guard status rate
 """Global Variables End"""
 
+_cpu_load = psutil.cpu_percent(interval=None)
+_cpu_time = time.monotonic()
+
+
+def cpu_load():
+    """System-wide utilization across all cores, in percent."""
+    global _cpu_load, _cpu_time
+    now = time.monotonic()
+    if now - _cpu_time >= 0.5:
+        _cpu_load = psutil.cpu_percent(interval=None)
+        _cpu_time = now
+    return _cpu_load
+
+
 async def receive_loop(rtc, arm):
     while True:
         idle = asyncio.timeout(1 / k_readFreq)
@@ -69,7 +85,7 @@ async def receive_loop(rtc, arm):
             if not idle.expired():
                 raise
             status, _ = arm.exchange()
-            rtc.send_control({"guard": status})
+            rtc.send_control({"guard": status, "cpuLoad": cpu_load()})
             continue
         try:
             control = json.loads(raw_control)
@@ -79,7 +95,7 @@ async def receive_loop(rtc, arm):
             continue
 
         status, pose = arm.exchange(control["leadState"])
-        reply = {"guard": status}
+        reply = {"guard": status, "cpuLoad": cpu_load()}
         timestamp = control.get("timestamp")
         if type(timestamp) in (int, float) and 0 <= timestamp < float("inf"):
             reply["echo_timestamp"] = timestamp
@@ -93,7 +109,7 @@ async def send_leader_commands(send_control, latest, pending_timestamps):
     while True:
         now = time.monotonic()
         if latest["lead_state"] is not None:
-            send_control({"timestamp": now, "leadState": latest["lead_state"]})
+            send_control({"timestamp": now, "leadState": latest["lead_state"], "cpuLoad": cpu_load()})
             pending_timestamps.append(now)
         if now - last_status >= STATUS_PERIOD:
             rtt_ms = latest["rtt_ms"] if now - latest["rtt_time"] <= 1 else None
@@ -101,8 +117,8 @@ async def send_leader_commands(send_control, latest, pending_timestamps):
             last_status = now
         await asyncio.sleep(1 / k_readFreq)
 
-async def run_follower(arm, robot_name, robot_role, api_key, sources=None):
-    cameras = [CameraSource(source=index) for index in (sources or [0])]
+async def run_follower(arm, robot_name, robot_role, api_key, sources=None, backend=CAMERA_BACKEND):
+    cameras = [CameraSource(source=index, backend=backend) for index in (sources or [0])]
 
     def set_capture(active):
         for camera in cameras:
@@ -257,6 +273,8 @@ def main():
     parser = argparse.ArgumentParser(description="Connect a robot arm using automatic serial-port detection.")
     parser.add_argument("--robot-name", help="Robot name used for server routing")
     parser.add_argument("--robot-role", help="Robot role, e.g. Base")
+    parser.add_argument("--backend", choices=("opencv", "picamera2"), default=CAMERA_BACKEND,
+                        help="Follower camera backend: opencv for USB, picamera2 for CSI.")
     parser.add_argument("--source", type=int, action="append", metavar="INDEX",
                         help="Follower camera index (default 0). Repeat for side-by-side video.")
     offline = parser.add_mutually_exclusive_group()
@@ -298,7 +316,7 @@ def main():
             guard_log_dir = WORKSPACE_DIR / "local_logs" if args.guard_log else None
             arm = FollowerConnection(config, log_dir=guard_log_dir)
             arm.start()
-            asyncio.run(run_follower(arm, args.robot_name, args.robot_role, api_key, args.source))
+            asyncio.run(run_follower(arm, args.robot_name, args.robot_role, api_key, args.source, args.backend))
         else:
             teleop_device = Leader(config)
             teleop_device.connect()
