@@ -87,10 +87,15 @@ class CameraSource:
     def open(self):
         if self.backend == "picamera2":
             from picamera2 import Picamera2  # Only present on Raspberry Pi OS.
+            from libcamera import Transform
             self._camera = Picamera2(self.source)
+            # The IMX219's native VGA mode crops the center. Scale the binned full field instead.
+            imx219 = self._camera.camera_properties["Model"] == "imx219"
             # Picamera2's "RGB888" is stored in BGR order, which is what OpenCV and aiortc expect.
             self._camera.configure(self._camera.create_video_configuration(
                 main={"size": (self.width, self.height), "format": "RGB888"},
+                sensor={"output_size": (1640, 1232)} if imx219 else {},
+                transform=Transform(vflip=imx219),
                 controls={"FrameRate": self.fps},
             ))
             self._camera.start()
