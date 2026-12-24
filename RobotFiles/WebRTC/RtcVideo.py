@@ -95,7 +95,7 @@ class CameraSource:
             self._camera.configure(self._camera.create_video_configuration(
                 main={"size": (self.width, self.height), "format": "RGB888"},
                 sensor={"output_size": (1640, 1232)} if imx219 else {},
-                transform=Transform(vflip=imx219),
+                transform=Transform(hflip=imx219, vflip=imx219),
                 controls={"FrameRate": self.fps},
             ))
             self._camera.start()
