@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Remote Control</title>
   <link rel="stylesheet" href="./assets/base.css?v=20261104-1" />
-  <link rel="stylesheet" href="./assets/feature1.css?v=20261222-1" />
+  <link rel="stylesheet" href="./assets/feature1.css?v=20261225-1" />
 </head>
 <body>
   <section id="feature1" class="panel">
@@ -32,11 +32,7 @@
         </select>
       </label>
       <form id="archivePicker" hidden>
-        <label>Robot name <input id="archiveName" list="archiveNames" required></label>
-        <datalist id="archiveNames"></datalist>
-        <label>Robot role <input id="archiveRole" list="archiveRoles" required></label>
-        <datalist id="archiveRoles"></datalist>
-        <button class="leader-button">Open</button>
+        <label>Robot / role <select id="archiveSelect" disabled></select></label>
         <span id="archiveStatus" role="status"></span>
       </form>
       <p id="robotStatus" role="status">Loading robots...</p>
@@ -87,6 +83,9 @@
         <label class="connection-toggle" title="Enable sending commands to the robot">
           <input id="masterMode" type="checkbox" role="switch" disabled /> <span>Master<span class="switch-detail"> mode</span></span>
         </label>
+        <label class="connection-toggle" title="Support the arm before releasing torque. Switch off to lock and save.">
+          <input id="calibrateArm" type="checkbox" role="switch" disabled /> <span>Calibrate</span>
+        </label>
         <label class="connection-toggle" title="Record while connected. Disconnecting stops recording.">
           <input id="recordVideo" type="checkbox" role="switch" disabled /> <span>Record<span class="switch-detail"> video</span></span>
         </label>
@@ -97,7 +96,7 @@
     </div>
 
   </section>
-  <script type="module" src="./src/webrtc_setup.js?v=20261222-1"></script>
+  <script type="module" src="./src/webrtc_setup.js?v=20261225-1"></script>
   <script src="./assets/read_only.js?v=20251222"></script>
 </body>
 </html>

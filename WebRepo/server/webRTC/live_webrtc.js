@@ -1,5 +1,5 @@
 // Browser WebRTC implementation, served through the authenticated module route.
-export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, latency, video, recordings }) {
+export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, calibrate, latency, video, recordings }) {
     if (!el || !toggle || !retry || !master || !latency || !video) {
         throw new Error('Missing WebRTC configuration or page elements.');
     }
@@ -15,6 +15,29 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, latency, vid
     let authBlocked = false;
     let guardStatus = null;   // latest collision-guard status from the robot's telemetry
     let guardTime = 0;        // when it arrived (ms)
+
+    // Repeat until acknowledged because the live control channel can drop packets.
+    function sendCalibration() {
+        const s = session;
+        if (!current(s) || s.channel?.readyState !== 'open' || !s.calibrationToken) return;
+        if (performance.now() - guardTime > 1000) {
+            clearInterval(s.calibrationTimer);
+            calibrate.disabled = true;
+            return;
+        }
+        const command = { calibrate: calibrate.checked, token: s.calibrationToken };
+        s.channel.send(JSON.stringify(s.mode === 'Control_Through_Server'
+            ? { master_mode: true, command } : command));
+    }
+
+    calibrate.onchange = () => {
+        master.checked = false;
+        session.calibrationToken = guardStatus.calibrationToken;
+        calibrate.disabled = true;
+        sendCalibration();
+        clearInterval(session.calibrationTimer);
+        session.calibrationTimer = setInterval(sendCalibration, 200);
+    };
 
     function enabled() {
         return !recordings.reviewing() && CONFIG.robotName && CONFIG.robotRole && toggle.value !== 'None' && !paused && !authBlocked;
@@ -42,6 +65,9 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, latency, vid
         session = null;
         if (!old) return;
 
+        clearInterval(old.calibrationTimer);
+        calibrate.checked = false;
+        calibrate.disabled = true;
         recordings.reset();
         old.abort.abort();
         clearTimeout(old.deadline);
@@ -127,7 +153,24 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, latency, vid
         if (obj.guard) {
             guardStatus = obj.guard;    // the leader lock in leader_serial.js reads this
             guardTime = receivedAt;
-            if (obj.guard.state === 'stopped') {
+            const { calibrationToken, calibrationRequired, calibrating } = obj.guard;
+            if (s.calibrationToken && s.calibrationToken !== calibrationToken) {
+                clearInterval(s.calibrationTimer);
+                s.calibrationToken = null;
+                calibrate.checked = false;
+            }
+            calibrate.disabled = !calibrationToken || ['fault', 'stopped'].includes(obj.guard.state)
+                || (s.calibrationToken && calibrate.checked !== calibrating);
+            if (calibrationRequired || s.calibrationToken) master.checked = false;
+            if (calibrating) {
+                latency.textContent += calibrate.checked ? '  |  Recording — move arm by hand' : '  |  Locking arm…';
+            } else if (calibrate.checked) {
+                latency.textContent += '  |  Preparing — support arm';
+            } else if (calibrationRequired) {
+                latency.textContent += '  |  Calibration required — locked. Support arm before enabling Calibrate';
+            } else if (obj.guard.calibrationSaved && obj.guard.state === 'holding') {
+                latency.textContent += '  |  Calibration saved — arm locked';
+            } else if (obj.guard.state === 'stopped') {
                 latency.textContent += `  |  STOPPED: collision on ${obj.guard.joint}. Back the leader off ${obj.guard.back_off_deg}° to resume.`;
                 latency.style.color = 'red';
             } else if (obj.guard.state === 'fault') {
@@ -316,7 +359,7 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, latency, vid
         },
         sendControl(message) {
             const s = session;
-            if (recordings.reviewing() || !master.checked || !current(s) || s.channel?.readyState !== 'open') return false;
+            if (guardStatus?.calibrationRequired || s?.calibrationToken || recordings.reviewing() || !master.checked || !current(s) || s.channel?.readyState !== 'open') return false;
             const timestamp = performance.now() / 1000;
             const command = { ...message, timestamp };
             // Carry the gate with each command; teleop is unordered and may drop packets.

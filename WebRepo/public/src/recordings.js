@@ -4,8 +4,7 @@ export function initRecordings() {
     const record = el('recordVideo');
     const status = el('recordStatus');
     const picker = el('archivePicker');
-    const name = el('archiveName');
-    const role = el('archiveRole');
+    const select = el('archiveSelect');
     const message = el('archiveStatus');
     const canvas = el('archiveFrame');
     const step = el('frameStep');
@@ -14,7 +13,7 @@ export function initRecordings() {
     const clear = el('clearVideo');
     const endpoint = '/api/webrtc/recordings';
     let channel, socket, timer, serial = 0, review = false, playing = false;
-    let catalog = [], lastFrame = -1;
+    let catalogRequest, lastFrame = -1;
     if (location.hash === '#video') menu.value = 'video';
 
     // Only the live control page uses the RTC recording toggle.
@@ -84,9 +83,12 @@ export function initRecordings() {
 
     function openArchive() {
         socket?.close();
+        socket = null;
         resetPlayer();
+        if (!select.value) return;
         message.textContent = 'Opening recordings...';
-        const query = new URLSearchParams({name: name.value, role: role.value});
+        const [name, role] = JSON.parse(select.value);
+        const query = new URLSearchParams({name, role});
         const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
         const ws = socket = new WebSocket(protocol + '//' + location.host + endpoint + '?' + query);
         ws.binaryType = 'arraybuffer';
@@ -98,6 +100,10 @@ export function initRecordings() {
             if (!state.duration) {
                 resetPlayer();
                 message.textContent = state.error || 'No recordings';
+                if (!state.error) {
+                    select.selectedOptions[0].remove();
+                    select.disabled = select.options.length === 1;
+                }
                 return;
             }
             message.textContent = '';
@@ -116,12 +122,8 @@ export function initRecordings() {
         };
     }
 
-    function roles() {
-        const values = catalog.filter(([robot]) => robot === name.value).map(([, r]) => r);
-        el('archiveRoles').replaceChildren(...values.map(r => new Option(r, r)));
-    }
-
-    function selectView() {
+    async function selectView() {
+        catalogRequest?.abort();
         review = menu.value === 'video';
         el('feature1').classList.toggle('review', review);
         for (const item of [picker, canvas, el('videoOptions'), el('timeline')]) item.hidden = !review;
@@ -132,27 +134,31 @@ export function initRecordings() {
         if (!review) return;
         el('tbt').value = 'None';
         window.liveWebRTC.refresh();
-        name.value = el('robotName').value || name.value;
-        role.value = el('robotRole').value || role.value;
-        message.textContent = 'Select or enter a robot and role.';
-        if (name.value && role.value) openArchive();
-        fetch(endpoint).then(r => r.json()).then(items => {
-            catalog = items;
-            const names = [...new Set(items.map(([robot]) => robot))];
-            el('archiveNames').replaceChildren(...names.map(n => new Option(n, n)));
-            roles();
-        }).catch(() => { if (!socket) message.textContent = 'Enter a robot and role to open recordings.'; });
+        select.disabled = true;
+        select.replaceChildren(new Option('Select recording', ''));
+        message.textContent = 'Loading recordings…';
+        const request = catalogRequest = new AbortController();
+        try {
+            const response = await fetch(endpoint, {signal: request.signal, cache: 'no-store'});
+            if (!response.ok) throw new Error();
+            const items = await response.json();
+            if (request.signal.aborted) return;
+            for (const [name, role] of items) {
+                select.add(new Option(`${name} / ${role}`, JSON.stringify([name, role])));
+            }
+            select.disabled = !items.length;
+            message.textContent = items.length ? '' : 'No recordings';
+            const current = JSON.stringify([el('robotName').value, el('robotRole').value]);
+            if (items.length === 1) select.selectedIndex = 1;
+            else if (items.some(item => JSON.stringify(item) === current)) select.value = current;
+            if (select.value) openArchive();
+        } catch (error) {
+            if (!request.signal.aborted) message.textContent = 'Could not load recordings.';
+        }
     }
 
     menu.addEventListener('change', selectView);
-    picker.addEventListener('input', () => {
-        socket?.close();
-        socket = null;
-        resetPlayer();
-        message.textContent = 'Select Open to load recordings.';
-        roles();
-    });
-    picker.addEventListener('submit', event => { event.preventDefault(); openArchive(); });
+    select.addEventListener('change', openArchive);
     slider.addEventListener('input', () => seek(false, 50));
     slider.addEventListener('change', () => seek(false));
     play.addEventListener('click', () => seek(!playing));

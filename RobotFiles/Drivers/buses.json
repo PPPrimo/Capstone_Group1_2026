@@ -1,18 +1,33 @@
 {
-  "leader": {
-    "shoulder_pan": { "id": 1, "model": "sts3215" },
-    "shoulder_lift": { "id": 2, "model": "sts3215" },
-    "elbow_flex": { "id": 3, "model": "sts3215" },
-    "wrist_flex": { "id": 4, "model": "sts3215" },
-    "wrist_roll": { "id": 5, "model": "sts3215", "full_turn": true },
-    "gripper": { "id": 6, "model": "sts3215", "gripper": true }
+  "bus1": {
+    "enforce_all": false,
+    "LeftArm": {
+      "shoulder_pan": { "id": 1, "model": "sts3215" },
+      "shoulder_lift": { "id": 2, "model": "sts3215" },
+      "elbow_flex": { "id": 3, "model": "sts3215" },
+      "wrist_flex": { "id": 4, "model": "sts3215" },
+      "wrist_roll": { "id": 5, "model": "sts3215", "full_turn": true },
+      "gripper": { "id": 6, "model": "sts3215", "gripper": true }
+    },
+
+    "RightArm": {
+      "shoulder_pan": { "id": 11, "model": "sts3215" },
+      "shoulder_lift": { "id": 12, "model": "sts3215" },
+      "elbow_flex": { "id": 13, "model": "sts3215" },
+      "wrist_flex": { "id": 14, "model": "sts3215" },
+      "wrist_roll": { "id": 15, "model": "sts3215", "full_turn": true },
+      "gripper": { "id": 16, "model": "sts3215", "gripper": true }
+    }
   },
-  "follower": {
-    "shoulder_pan": { "id": 1, "model": "sts3215" },
-    "shoulder_lift": { "id": 2, "model": "sts3215" },
-    "elbow_flex": { "id": 3, "model": "sts3215" },
-    "wrist_flex": { "id": 4, "model": "sts3215" },
-    "wrist_roll": { "id": 5, "model": "sts3215", "full_turn": true },
-    "gripper": { "id": 6, "model": "sts3215", "gripper": true }
+
+  "bus2": {
+    "enforce_all": true,
+    "base": {
+      "Wheel1": { "id": 1, "model": "sts3215", "velocity_only": true },
+      "Wheel2": { "id": 2, "model": "sts3215", "velocity_only": true },
+      "Wheel3": { "id": 3, "model": "sts3215", "velocity_only": true },
+      "lift1_1": { "id": 4, "model": "sts3215" },
+      "lift1_2": { "id": 5, "model": "sts3215" }
+    }
   }
 }

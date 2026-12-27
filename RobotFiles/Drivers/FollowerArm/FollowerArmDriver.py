@@ -21,8 +21,7 @@ from functools import cached_property
 from lerobot.cameras import make_cameras_from_configs
 from lerobot.lerobot_types import RobotObservation
 from lerobot.motors import MotorNormMode
-from lerobot.motors.feetech import OperatingMode
-from ..MotorDriver import MotorDriver
+from ..MotorDriver import MotorDriver, position_motors
 from lerobot.utils.decorators import check_if_already_connected, check_if_not_connected
 
 from lerobot.robots.robot import Robot
@@ -71,9 +70,8 @@ class Follower(MotorDriver, Robot):
         return self.bus.is_connected and all(cam.is_connected for cam in self.cameras.values())
 
     @check_if_already_connected
-    def connect(self, calibrate: bool = True, *, stop=None) -> None:
-        """Start with the arm centered and supported. Mismatches trigger powered motion."""
-        super().connect(calibrate=calibrate, stop=stop)
+    def connect(self) -> None:
+        super().connect()
 
         for cam in self.cameras.values():
             cam.connect()
@@ -83,18 +81,21 @@ class Follower(MotorDriver, Robot):
         logger.info(f"{self} connected.")
 
     def configure(self) -> None:
-        with self.bus.torque_disabled():
-            self.bus.configure_motors()
-            for motor in self.bus.motors:
-                self.bus.write("Operating_Mode", motor, OperatingMode.POSITION.value)
-                self.bus.write("P_Coefficient", motor, self.config.position_p_coefficient)
-                self.bus.write("I_Coefficient", motor, self.config.position_i_coefficient)
-                self.bus.write("D_Coefficient", motor, self.config.position_d_coefficient)
-
-                if self.bus.motors[motor].norm_mode == MotorNormMode.RANGE_0_100:
-                    self.bus.write("Max_Torque_Limit", motor, 500)  # 50% of max torque to avoid burnout
-                    self.bus.write("Protection_Current", motor, 250)  # 50% of max current to avoid burnout
-                    self.bus.write("Overload_Torque", motor, 25)  # 25% torque when overloaded
+        self.bus.disable_torque()
+        self.bus.configure_motors()
+        self.configure_modes()
+        for motor in position_motors(self.bus):
+            self.bus.write("P_Coefficient", motor, self.config.position_p_coefficient)
+            self.bus.write("I_Coefficient", motor, self.config.position_i_coefficient)
+            self.bus.write("D_Coefficient", motor, self.config.position_d_coefficient)
+            if self.bus.motors[motor].norm_mode == MotorNormMode.RANGE_0_100:
+                self.bus.write("Max_Torque_Limit", motor, 500)  # 50% of max torque to avoid burnout
+                self.bus.write("Protection_Current", motor, 250)  # 50% of max current to avoid burnout
+                self.bus.write("Overload_Torque", motor, 25)  # 25% torque when overloaded
+        self.hold_position()
+        wheels = [name for name, motor in self.bus.motors.items() if motor.velocity_only]
+        if wheels:
+            self.bus.enable_torque(wheels)
 
     @check_if_not_connected
     def get_observation(self) -> RobotObservation:

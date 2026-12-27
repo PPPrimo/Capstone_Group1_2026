@@ -1,5 +1,4 @@
 from RobotFiles.Drivers.FollowerArm import Follower, FollowerRobotConfig
-from RobotFiles.Drivers.AutoCalibration import calibrate_ranges
 from RobotFiles.Drivers.FollowerArm.FollowerConnection import FollowerConnection
 from RobotFiles.Drivers.LeaderArm import LeaderTeleopConfig, Leader
 from RobotFiles.Drivers.LeaderArm.LeaderLock import LeaderLock
@@ -91,10 +90,13 @@ async def receive_loop(rtc, arm):
             control = json.loads(raw_control)
         except (ValueError, TypeError):
             continue
-        if not isinstance(control, dict) or "leadState" not in control:
+        if not isinstance(control, dict):
+            continue
+        command = control if "calibrate" in control else control.get("leadState")
+        if not isinstance(command, dict):
             continue
 
-        status, pose = arm.exchange(control["leadState"])
+        status, pose = arm.exchange(command)
         reply = {"guard": status, "cpuLoad": cpu_load()}
         timestamp = control.get("timestamp")
         if type(timestamp) in (int, float) and 0 <= timestamp < float("inf"):
@@ -277,17 +279,14 @@ def main():
                         help="Follower camera backend: opencv for USB, picamera2 for CSI.")
     parser.add_argument("--source", type=int, action="append", metavar="INDEX",
                         help="Follower camera index (default 0). Repeat for side-by-side video.")
-    offline = parser.add_mutually_exclusive_group()
-    offline.add_argument("--inspect-motor", metavar="JOINT", help="Read servo registers offline and exit")
-    offline.add_argument("--auto-calibrate", action="store_true",
-                        help="Run supervised powered range calibration offline and exit")
+    parser.add_argument("--inspect-motor", metavar="JOINT", help="Read servo registers offline and exit")
     parser.add_argument("--type", choices=("Follower", "Leader"), required=True, help="Arm type")
     parser.add_argument("--bus-config", help="Entry in RobotFiles/Drivers/buses.json (defaults to arm type)")
     parser.add_argument("--port", default="auto", help="Serial port of the arm, e.g. COM6 or /dev/ttyACM0 (default: auto-detect)")
     parser.add_argument("--guard-log", action="store_true", help="Follower: write a collision-guard CSV to local_logs/")
     parser.add_argument("--lock-torque", type=float, default=50, help="Leader: holding strength while the robot is stopped, %% of max (default 50)")
     args = parser.parse_args()
-    if not (args.auto_calibrate or args.inspect_motor or (args.robot_name and args.robot_role)):
+    if not (args.inspect_motor or (args.robot_name and args.robot_role)):
         parser.error("--robot-name and --robot-role are required for teleoperation")
     teleop_device = None
     arm = None
@@ -298,6 +297,9 @@ def main():
         else:
             device_class, config_class = Leader, LeaderTeleopConfig
         profile = args.bus_config or args.type.lower()
+        if args.type == "Follower" and not args.bus_config:
+            from RobotFiles.Drivers.MotorDriver import bus_layout
+            profile = next((name for name, roles in bus_layout().items() if args.robot_role in roles), profile)
         config = config_class(
             bus_config=profile,
             port=args.port,
@@ -307,18 +309,16 @@ def main():
         if args.inspect_motor:
             inspect_motor(device_class(config).bus, args.inspect_motor)
             return
-        if args.auto_calibrate:
-            calibrate_ranges(device_class(config))
-            return
 
         api_key = load_api_key()
         if args.type == "Follower":
             guard_log_dir = WORKSPACE_DIR / "local_logs" if args.guard_log else None
-            arm = FollowerConnection(config, log_dir=guard_log_dir)
+            arm = FollowerConnection(config, role=args.robot_role, log_dir=guard_log_dir)
             arm.start()
             asyncio.run(run_follower(arm, args.robot_name, args.robot_role, api_key, args.source, args.backend))
         else:
-            teleop_device = Leader(config)
+            from RobotFiles.Drivers.MotorDriver import select_role_bus
+            teleop_device = Leader(select_role_bus(config, args.robot_role))
             teleop_device.connect()
             lock = LeaderLock(teleop_device, torque_pct=args.lock_torque).start()
             asyncio.run(run_leader(teleop_device, lock, args.robot_name, args.robot_role, api_key))

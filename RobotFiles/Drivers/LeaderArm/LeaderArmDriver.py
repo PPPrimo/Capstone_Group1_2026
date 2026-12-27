@@ -16,7 +16,6 @@
 
 import logging
 
-from lerobot.motors.feetech import OperatingMode
 from ..MotorDriver import MotorDriver
 from lerobot.utils.decorators import check_if_already_connected
 
@@ -47,9 +46,8 @@ class Leader(MotorDriver, Teleoperator):
         return {}
 
     @check_if_already_connected
-    def connect(self, calibrate: bool = True) -> None:
-        """Start with the arm centered and supported. Mismatches trigger powered motion."""
-        super().connect(calibrate=calibrate)
+    def connect(self) -> None:
+        super().connect()
 
         self.configure()
         logger.info(f"{self} connected.")
@@ -57,8 +55,7 @@ class Leader(MotorDriver, Teleoperator):
     def configure(self) -> None:
         self.bus.disable_torque()
         self.bus.configure_motors()
-        for motor in self.bus.motors:
-            self.bus.write("Operating_Mode", motor, OperatingMode.POSITION.value)
+        self.configure_modes()
 
     def send_feedback(self, feedback: dict[str, float]) -> None:
         # TODO: Implement force feedback

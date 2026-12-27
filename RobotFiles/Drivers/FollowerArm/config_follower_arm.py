@@ -38,6 +38,7 @@ class FollowerArmConfig:
     # failure, so the steady-state read cost is unchanged.
     num_read_retries: int = 2
     bus_config: str = "follower"
+    active_roles: tuple[str, ...] = ()
 
 
 @RobotConfig.register_subclass("follower_arm")

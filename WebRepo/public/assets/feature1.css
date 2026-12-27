@@ -140,11 +140,11 @@
 [hidden] { display: none !important; }
 #videoOptions { background: #292929; font-size: .92rem; color: #ddd; padding-right: 1.5rem; }
 #archivePicker { display: flex; gap: .8rem; align-items: center; flex-wrap: wrap; }
-#archivePicker input, #frameStep {
+#archiveSelect, #frameStep {
   width: 4.3rem; padding: .45rem; border: 1px solid #666; border-radius: 6px;
   color-scheme: dark; background: #1c1c1c; color: white; font: inherit;
 }
-#archivePicker input { width: 9rem; }
+#archiveSelect { width: auto; max-width: min(24rem, 72vw); }
 #clearVideo { margin-left: auto; color: #ffadad; }
 #timeline {
   display: flex; align-items: center; flex-wrap: wrap; gap: .8rem;

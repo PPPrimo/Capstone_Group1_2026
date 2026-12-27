@@ -7,15 +7,18 @@ import time
 from collections import deque
 from pathlib import Path
 
+from ..MotorDriver import position_motors
+
 logger = logging.getLogger(__name__)
 
 PEAK_MA = 3000
 OVERLOAD_MA = 2000
 OVERLOAD_S = 2.0
+COMMAND_TIMEOUT_S = 1.0
 
 
 class CurrentLimit:
-    """One continuous overload timer per motor, shared policy for calibration and teleop."""
+    """One continuous overload timer per motor, for teleoperation."""
 
     def __init__(self, limit=OVERLOAD_MA):
         self.limit = limit
@@ -37,7 +40,7 @@ class CollisionGuard:
                  log_dir=None):
         self.follower = follower
 
-        self.k_currentLimit = dict.fromkeys(follower.bus.motors, OVERLOAD_MA) if current_limit is None else dict(current_limit)
+        self.k_currentLimit = dict.fromkeys(position_motors(follower.bus), OVERLOAD_MA) if current_limit is None else dict(current_limit)
         self.motors = list(self.k_currentLimit)
         self.monitors = {m: CurrentLimit(limit) for m, limit in self.k_currentLimit.items()}
 
@@ -59,6 +62,7 @@ class CollisionGuard:
         self._lock = threading.Lock()
         self._pending_leader_state = None
         self._m_leaderPos = None
+        self._target_time = None
         self._reset = False
         self._m_followerPos = None
         self._lead_state = None
@@ -105,17 +109,18 @@ class CollisionGuard:
             if worker is not None and worker.ident is not None:
                 worker.join()
 
-    def submit_leader_state(self, leader_state):
+    def submit_leader_state(self, leader_state, received_at=None):
         # WebRTC hands off its decoded packet. The command worker extracts the joints.
         with self._lock:
-            self._pending_leader_state = leader_state
+            self._pending_leader_state = (leader_state, received_at)
         self._command_ready.set()
 
-    def set_target(self, m_leaderPos):
+    def set_target(self, m_leaderPos, received_at=None):
         #Latest leader pose, {joint: deg} (gripper 0-100). Ignored while stopped.
         #so we know where to move to
         with self._lock:
             self._m_leaderPos = dict(m_leaderPos)
+            self._target_time = received_at
 
     def reset(self):
         #allows for a manual resume
@@ -148,8 +153,9 @@ class CollisionGuard:
                 leader_state = self._pending_leader_state
                 self._pending_leader_state = None
             if leader_state is not None:
+                packet, received_at = leader_state
                 try:
-                    self.set_target(self.follower.decode_positions(leader_state))
+                    self.set_target(self.follower.decode_positions(packet), received_at)
                 except (KeyError, TypeError, ValueError):
                     logger.warning("Ignoring incomplete or invalid leader state")
 
@@ -252,6 +258,11 @@ class CollisionGuard:
         with self._lock:
             self._m_followerPos = m_followerPos
             self._lead_state = lead_state
+            if self._target_time is not None and time.monotonic() - self._target_time >= COMMAND_TIMEOUT_S:
+                self._target_time = self._m_leaderPos = self._glide_from = None
+                self._started = False
+                if self._tripped is None:
+                    self._pending_goal = dict(m_followerPos)
 
             # Our own copy of the latest leader pose for this tick (every leader message has all 6 joints).
             if self._m_leaderPos is None: #only if no leader pos has arrived yet (aka the beginning)

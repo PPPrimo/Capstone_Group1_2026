@@ -10,6 +10,7 @@ import sqlite3
 import time
 import struct
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -42,7 +43,24 @@ def storage():
 
 
 def catalog(user_id):
-    return [json.loads(path.read_text()) for path in storage().glob(f"{user_id}_*.json")]
+    items = []
+    for path in storage().glob("*.sqlite3"):
+        try:
+            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                if not db.execute("SELECT 1 FROM frames LIMIT 1").fetchone():
+                    continue
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='archive_info'").fetchone():
+                    row = db.execute("SELECT robot, role FROM archive_info WHERE owner=?", (str(user_id),)).fetchone()
+                    if row:
+                        items.append(list(row))
+                else:
+                    # Older archives kept their labels in a separate JSON file.
+                    index = path.with_name(f"{user_id}_{path.stem}.json")
+                    if index.exists():
+                        items.append(json.loads(index.read_text()))
+        except (OSError, sqlite3.Error, ValueError):
+            logger.warning("Cannot list recording %s", path, exc_info=True)
+    return sorted(items)
 
 
 class Archive:
@@ -53,8 +71,7 @@ class Archive:
         key = hashlib.sha256(json.dumps([robot_id, role]).encode()).hexdigest()
         self.path = root / (key + ".sqlite3")
         owner, _, name = robot_id.partition("_")
-        self.index = root / f"{owner}_{key}.json"
-        self.label = [name, role]
+        self.identity = (owner, name, role)
         self.db = None
         self.every = 1
         self.start = self.end = 0
@@ -76,6 +93,7 @@ class Archive:
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("PRAGMA synchronous=NORMAL")
         db.executescript("""
+            CREATE TABLE IF NOT EXISTS archive_info (owner TEXT, robot TEXT, role TEXT, PRIMARY KEY(owner, robot, role));
             CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, every_n INTEGER);
             INSERT OR IGNORE INTO settings (id,every_n) VALUES (1,1);
             CREATE TABLE IF NOT EXISTS frames (at INTEGER PRIMARY KEY, until INTEGER, jpeg BLOB);
@@ -84,8 +102,8 @@ class Archive:
         self.start = db.execute("SELECT COALESCE(MIN(at),0) FROM frames").fetchone()[0]
         row = db.execute("SELECT until FROM frames ORDER BY at DESC LIMIT 1").fetchone()
         self.end = row[0] if row else 0
-        if not self.index.exists():
-            self.index.write_text(json.dumps(self.label))
+        with db:
+            db.execute("INSERT OR IGNORE INTO archive_info VALUES (?, ?, ?)", self.identity)
         self.db = db
         self._reset_clock()
 

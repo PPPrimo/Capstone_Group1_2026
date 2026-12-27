@@ -20,6 +20,7 @@ class LeaderArmConfig:
     # happen on failure, so the steady-state read cost is unchanged.
     num_read_retries: int = 2
     bus_config: str = "leader"
+    active_roles: tuple[str, ...] = ()
 
 
 @TeleoperatorConfig.register_subclass("leader_arm")

@@ -4,6 +4,8 @@ import logging
 import time
 from collections import deque
 
+from ..MotorDriver import position_motors
+
 logger = logging.getLogger(__name__)
 
 
@@ -29,7 +31,7 @@ class LeaderLock:
         self.give_way_ma = give_way_ma  # current at which a held joint lets go at once
 
         self.motors = []
-        for m in self.bus.motors:
+        for m in position_motors(self.bus):
             self.motors.append(m)
 
         self.history = {}                 # recent current readings per joint

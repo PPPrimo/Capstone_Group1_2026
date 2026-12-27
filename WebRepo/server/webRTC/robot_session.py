@@ -77,6 +77,8 @@ class RobotSession:
                     self._disconnect_task.cancel()
                     self._disconnect_task = None
                 self._send_viewer_state()
+                # Label existing archives even when nobody starts a new recording.
+                await self.archive.load()
                 await self.set_status("connected")
             elif state == "disconnected":
                 if self._disconnect_task is None:
