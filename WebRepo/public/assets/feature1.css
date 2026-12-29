@@ -86,8 +86,7 @@
   font: 1.3rem/1 "Segoe UI Symbol", sans-serif;
   cursor: pointer;
 }
-.favorite:disabled { opacity: .4; cursor: default; }
-.favorite:enabled:hover, .favorite[aria-pressed="true"] { color: #ffce54; }
+.favorite:hover, .favorite[aria-pressed="true"] { color: #ffce54; }
 .favorite:focus-visible { outline: 2px solid #5a9cdd; border-radius: 4px; }
 .control-metrics {
   display: flex;

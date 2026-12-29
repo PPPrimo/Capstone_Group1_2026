@@ -50,6 +50,21 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, calibrate, g
     let guardStatus = null;   // latest collision-guard status from the robot's telemetry
     let guardTime = 0;        // when it arrived (ms)
 
+    function sendPacket(s, message = null) {
+        if (!current(s) || s.channel.readyState !== 'open') return;
+        const timestamp = performance.now() / 1000;
+        const command = message ? { ...message, timestamp } : { leadState: {}, timestamp };
+        s.pendingTimestamps.add(timestamp);
+        if (s.pendingTimestamps.size > 128) {
+            s.pendingTimestamps.delete(s.pendingTimestamps.values().next().value);
+        }
+        s.channel.send(JSON.stringify(s.mode === 'Control_Through_Server'
+            ? { master_mode: message !== null, command } : command));
+        // Every real command postpones the next idle round trip.
+        clearTimeout(s.idleTimer);
+        s.idleTimer = setTimeout(() => sendPacket(s), 100);
+    }
+
     // Repeat until acknowledged because the live control channel can drop packets.
     function sendCalibration() {
         const s = session;
@@ -59,9 +74,7 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, calibrate, g
             calibrate.disabled = true;
             return;
         }
-        const command = { calibrate: calibrate.checked, token: s.calibrationToken };
-        s.channel.send(JSON.stringify(s.mode === 'Control_Through_Server'
-            ? { master_mode: true, command } : command));
+        sendPacket(s, { calibrate: calibrate.checked, token: s.calibrationToken });
     }
 
     calibrate.onchange = () => {
@@ -99,6 +112,7 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, calibrate, g
         session = null;
         if (!old) return;
 
+        clearTimeout(old.idleTimer);
         clearInterval(old.calibrationTimer);
         calibrate.checked = false;
         calibrate.disabled = true;
@@ -220,7 +234,10 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, calibrate, g
     function setupChannel(s, channel) { //reviewed
         //setup the call back functions related to a channel (this is where the recieved data got used, right now it only displays them)
         channel.binaryType = 'arraybuffer';
-        channel.onopen = whenCurrent(s, () => setText('DataChannel open. Waiting for data...'));
+        channel.onopen = whenCurrent(s, () => {
+            setText('DataChannel open. Waiting for data...');
+            if (channel === s.channel) sendPacket(s);
+        });
         channel.onmessage = whenCurrent(s, event => {
             showMessage(s, event.data).catch(error => connectionError(s, error));
         });
@@ -393,15 +410,7 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, calibrate, g
         sendControl(message) {
             const s = session;
             if (guardStatus?.calibrationRequired || s?.calibrationToken || recordings.reviewing() || !master.checked || !current(s) || s.channel?.readyState !== 'open') return false;
-            const timestamp = performance.now() / 1000;
-            const command = { ...message, timestamp };
-            // Carry the gate with each command; teleop is unordered and may drop packets.
-            s.channel.send(JSON.stringify(s.mode === 'Control_Through_Server'
-                ? { master_mode: true, command } : command));
-            s.pendingTimestamps.add(timestamp);
-            if (s.pendingTimestamps.size > 128) {
-                s.pendingTimestamps.delete(s.pendingTimestamps.values().next().value);
-            }
+            sendPacket(s, message);
             return true;
         }
     };

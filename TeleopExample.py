@@ -96,7 +96,7 @@ async def receive_loop(rtc, arm):
         if not isinstance(command, dict):
             continue
 
-        status, pose = arm.exchange(command)
+        status, pose = arm.exchange(command or None)
         reply = {"guard": status, "cpuLoad": cpu_load()}
         timestamp = control.get("timestamp")
         if type(timestamp) in (int, float) and 0 <= timestamp < float("inf"):

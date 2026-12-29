@@ -1,4 +1,4 @@
-import { initLiveWebRTC } from '/api/webrtc/live_webrtc.js?v=20261228-1';
+import { initLiveWebRTC } from '/api/webrtc/live_webrtc.js?v=20261228-6';
 import { initSerialLeader } from './leader_serial.js?v=20261217-1';
 import { initRecordings } from './recordings.js?v=20261225-1';
 
@@ -48,35 +48,58 @@ function init() {
             const star = field.parentElement.querySelector('.favorite');
             const selected = !!field.value && favorite(field) === field.value;
             const label = field.labels[0].textContent.replace(':', '').toLowerCase();
-            star.disabled = !account || !field.value;
             star.textContent = selected ? '★' : '☆';
             star.setAttribute('aria-pressed', String(selected));
             star.title = selected ? `Clear default ${label}` : `Set default ${label} on this browser`;
-            if (!account) star.title = 'Waiting for your account';
+            if (!account) star.title = 'Retry loading your account';
             else if (!field.value) star.title = `Select a ${label} first`;
             star.setAttribute('aria-label', star.title);
         }
     }
     for (const field of fields) {
-        field.parentElement.querySelector('.favorite').onclick = () => {
+        field.parentElement.querySelector('.favorite').onclick = async () => {
+            if (!field.value) {
+                status.textContent = `Select a ${field.labels[0].textContent.toLowerCase()} first.`;
+                field.focus();
+                return;
+            }
+            if (!account) {
+                await identity;
+                if (!account) account = await loadAccount();
+                if (!account) {
+                    status.textContent = 'Could not identify your account. Sign in again to save defaults.';
+                    return;
+                }
+            }
             try {
                 if (favorite(field) === field.value) localStorage.removeItem(key(field));
                 else localStorage.setItem(key(field), field.value);
                 updateStars();
+                const action = favorite(field) === field.value ? 'Saved' : 'Cleared';
+                status.textContent = `${action} default for ${field.labels[0].textContent.replace(':', '')}.`;
             } catch {
                 status.textContent = 'Browser storage unavailable. Default not saved.';
             }
         };
     }
     updateStars();
-    const identity = fetch('/api/me', {cache: 'no-store'})
-        .then(response => response.ok ? response.json() : null)
-        .then(profile => {
-            account = profile?.id || null;
-            if (account && !recordings.reviewing()) mode.value = favorite(mode) || 'None';
-            updateStars();
-        })
-        .catch(() => { status.textContent = 'Could not load account preferences.'; });
+    async function loadAccount() {
+        try {
+            const response = await fetch('/api/me', {cache: 'no-store'});
+            if (!response.ok) return null;
+            const profile = await response.json();
+            // Earlier /api/me responses only identify the user by email.
+            return profile.id || profile.email || null;
+        } catch {
+            return null;
+        }
+    }
+
+    const identity = loadAccount().then(user => {
+        account = user;
+        if (account && !recordings.reviewing()) mode.value = favorite(mode) || 'None';
+        updateStars();
+    });
     let robots = [];
     let socket = null;
     let reconnectTimer = null;

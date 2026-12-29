@@ -47,7 +47,8 @@ async def receive_loop(rtc, link):
         if not isinstance(command, dict):
             continue
 
-        link.send(command)
+        if command:
+            link.send(command)
         status, pose, cpu = link.snapshot()
         reply = {"guard": status, "cpuLoad": cpu}
         timestamp = control.get("timestamp")

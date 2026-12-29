@@ -117,9 +117,14 @@ class ClientSession:
             return
         try:
             control = json.loads(message)
-            if not isinstance(control, dict) or control.get("master_mode") is not True:
+            if not isinstance(control, dict):
                 return
-            command = json.dumps(control["command"], allow_nan=False)
+            packet = control["command"]
+            if control.get("master_mode") is not True:
+                # Only timestamped empty poses may pass without Master.
+                if not isinstance(packet, dict) or packet.get("leadState") != {} or set(packet) != {"leadState", "timestamp"}:
+                    return
+            command = json.dumps(packet, allow_nan=False)
         except (ValueError, KeyError, TypeError) as error:
             logger.warning("Invalid browser command: %s", error)
             return
