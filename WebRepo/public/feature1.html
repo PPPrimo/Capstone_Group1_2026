@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Remote Control</title>
   <link rel="stylesheet" href="./assets/base.css?v=20261104-1" />
-  <link rel="stylesheet" href="./assets/feature1.css?v=20261225-1" />
+  <link rel="stylesheet" href="./assets/feature1.css?v=20261228-1" />
 </head>
 <body>
   <section id="feature1" class="panel">
@@ -24,18 +24,26 @@
       <label class="robot-selector" for="robotRole">Robot role
         <select id="robotRole" disabled><option value="">Select role</option></select>
       </label>
-      <label class="robot-selector" for="tbt">Control:
-        <select id="tbt" disabled>
-          <option value="Control_Through_Server">through_server</option>
-          <option value="Direct_Control">directly</option>
-          <option value="None" selected>None</option>
-        </select>
-      </label>
+      <div class="control-metrics">
+        <label class="robot-selector" for="tbt">Control:
+          <select id="tbt" disabled>
+            <option value="Control_Through_Server">through_server</option>
+            <option value="Direct_Control">directly</option>
+            <option value="None" selected>None</option>
+          </select>
+        </label>
+        <div class="metric" id="cpuPlot" title="Robot CPU utilization · last 30 readings">
+          <strong>CPU</strong>
+          <div class="readings">Max <b>—</b><span>Current</span> <b>—</b></div>
+          <svg viewBox="0 0 290 100" preserveAspectRatio="none" aria-hidden="true">
+            <polyline vector-effect="non-scaling-stroke" />
+          </svg>
+        </div>
+      </div>
       <form id="archivePicker" hidden>
         <label>Robot / role <select id="archiveSelect" disabled></select></label>
         <span id="archiveStatus" role="status"></span>
       </form>
-      <p id="robotStatus" role="status">Loading robots...</p>
     </div>
 
     <div id="videoOptions" class="toolbar" hidden>
@@ -75,7 +83,6 @@
     <!-- Bottom bar -->
     <div id="feature_1_bottom">
       <button id="leaderConnect" class="leader-button" type="button">Connect leader</button>
-      <span id="leaderStatus" role="status">No local leader connected.</span>
       <div class="connection-switches">
         <label class="connection-toggle" title="Retry failed connections until one succeeds">
           <input id="retryConnection" type="checkbox" role="switch" checked /> <span>Retry<span class="switch-detail"> connection</span></span>
@@ -90,13 +97,24 @@
           <input id="recordVideo" type="checkbox" role="switch" disabled /> <span>Record<span class="switch-detail"> video</span></span>
         </label>
       </div>
-      <span id="recordStatus" role="status"></span>
-      <span id="latency" title="Round trip from sending an arm command to receiving the follower's reply">Control RTT: N/A</span>
-      <div id="liveData">Waiting for data...</div>
+      <div class="metric" id="latencyPlot" title="Command round trip · last 30 replies">
+        <strong>Latency</strong>
+        <div class="readings">Max <b>—</b><span>Current</span> <b>—</b></div>
+        <svg viewBox="0 0 290 100" preserveAspectRatio="none" aria-hidden="true">
+          <polyline vector-effect="non-scaling-stroke" />
+        </svg>
+      </div>
+      <div class="live-status">
+        <span id="robotStatus" role="status">Loading robots...</span>
+        <span id="leaderStatus" role="status">No local leader connected.</span>
+        <span id="recordStatus" role="status"></span>
+        <span id="liveData">Waiting for data...</span>
+        <span id="guardMessage" role="status"></span>
+      </div>
     </div>
 
   </section>
-  <script type="module" src="./src/webrtc_setup.js?v=20261225-1"></script>
+  <script type="module" src="./src/webrtc_setup.js?v=20261228-1"></script>
   <script src="./assets/read_only.js?v=20251222"></script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-import { initLiveWebRTC } from '/api/webrtc/live_webrtc.js?v=20261224-1';
+import { initLiveWebRTC } from '/api/webrtc/live_webrtc.js?v=20261228-1';
 import { initSerialLeader } from './leader_serial.js?v=20261217-1';
 import { initRecordings } from './recordings.js?v=20261225-1';
 
@@ -16,7 +16,7 @@ function init() {
         retry: document.getElementById('retryConnection'),
         calibrate: document.getElementById('calibrateArm'),
         master: document.getElementById('masterMode'),
-        latency: document.getElementById('latency'),
+        guardMessage: document.getElementById('guardMessage'),
         video: document.getElementById('remoteVideo')
     });
 

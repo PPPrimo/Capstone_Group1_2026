@@ -1,6 +1,38 @@
+function historyPlot(id, unit, scale) {
+    const plot = document.getElementById(id);
+    const [max, current] = plot.querySelectorAll('b');
+    const line = plot.querySelector('polyline');
+    const samples = [];
+    const format = value => value.toFixed(1) + unit;
+    let stale;
+    return {
+        add(value) {
+            if (!Number.isFinite(value)) return;
+            samples.push(value);
+            if (samples.length > 30) samples.shift();
+            const peak = Math.max(...samples);
+            max.textContent = format(peak);
+            current.textContent = format(value);
+            const ceiling = scale || peak || 1;
+            const points = samples.map((v, i) =>
+                `${(30 - samples.length + i) * 10},${100 - v * 100 / ceiling}`);
+            if (points.length === 1) points.push(points[0]);
+            line.setAttribute('points', points.join(' '));
+            clearTimeout(stale);
+            stale = setTimeout(() => { current.textContent = '—'; }, 1000);
+        },
+        reset() {
+            clearTimeout(stale);
+            samples.length = 0;
+            max.textContent = current.textContent = '—';
+            line.removeAttribute('points');
+        }
+    };
+}
+
 // Browser WebRTC implementation, served through the authenticated module route.
-export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, calibrate, latency, video, recordings }) {
-    if (!el || !toggle || !retry || !master || !latency || !video) {
+export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, calibrate, guardMessage, video, recordings }) {
+    if (!el || !toggle || !retry || !master || !guardMessage || !video) {
         throw new Error('Missing WebRTC configuration or page elements.');
     }
     const setText = text => { el.textContent = text; };
@@ -8,6 +40,8 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, calibrate, l
     retry.checked = true;
     master.checked = false;
 
+    const cpu = historyPlot('cpuPlot', '%', 100);
+    const latency = historyPlot('latencyPlot', ' ms');
     let session = null;
     let reconnectTimer = null;
     let reconnectDelay = 500;
@@ -72,8 +106,10 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, calibrate, l
         old.abort.abort();
         clearTimeout(old.deadline);
         clearTimeout(old.disconnectTimer);
-        latency.textContent = 'Control RTT: N/A';
-        latency.style.color = '';
+        cpu.reset();
+        latency.reset();
+        guardMessage.textContent = '';
+        guardMessage.style.color = '';
         guardStatus = null;
         if (old.ws) {
             old.ws.onclose = null;
@@ -142,14 +178,13 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, calibrate, l
         if (!current(s)) return;
 
         const obj = JSON.parse(data);
+        cpu.add(obj.cpuLoad);
         if (s.pendingTimestamps.delete(obj.echo_timestamp)) {
-            s.rttMs = receivedAt - obj.echo_timestamp * 1000;
-            s.rttTime = receivedAt;
+            latency.add(receivedAt - obj.echo_timestamp * 1000);
         }
-        latency.textContent = s.rttMs !== null && receivedAt - s.rttTime <= 1000
-            ? `Control RTT: ${s.rttMs.toFixed(2)} ms` : 'Control RTT: N/A';
+        guardMessage.textContent = '';
         // Collision guard status from the robot (repeated in every telemetry message).
-        latency.style.color = '';
+        guardMessage.style.color = '';
         if (obj.guard) {
             guardStatus = obj.guard;    // the leader lock in leader_serial.js reads this
             guardTime = receivedAt;
@@ -163,19 +198,19 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, calibrate, l
                 || (s.calibrationToken && calibrate.checked !== calibrating);
             if (calibrationRequired || s.calibrationToken) master.checked = false;
             if (calibrating) {
-                latency.textContent += calibrate.checked ? '  |  Recording — move arm by hand' : '  |  Locking arm…';
+                guardMessage.textContent = calibrate.checked ? 'Recording — move arm by hand' : 'Locking arm…';
             } else if (calibrate.checked) {
-                latency.textContent += '  |  Preparing — support arm';
+                guardMessage.textContent = 'Preparing — support arm';
             } else if (calibrationRequired) {
-                latency.textContent += '  |  Calibration required — locked. Support arm before enabling Calibrate';
+                guardMessage.textContent = 'Calibration required — locked. Support arm before enabling Calibrate';
             } else if (obj.guard.calibrationSaved && obj.guard.state === 'holding') {
-                latency.textContent += '  |  Calibration saved — arm locked';
+                guardMessage.textContent = 'Calibration saved — arm locked';
             } else if (obj.guard.state === 'stopped') {
-                latency.textContent += `  |  STOPPED: collision on ${obj.guard.joint}. Back the leader off ${obj.guard.back_off_deg}° to resume.`;
-                latency.style.color = 'red';
+                guardMessage.textContent = `STOPPED: collision on ${obj.guard.joint}. Back the leader off ${obj.guard.back_off_deg}° to resume.`;
+                guardMessage.style.color = '#ff8585';
             } else if (obj.guard.state === 'fault') {
-                latency.textContent += '  |  ROBOT FAULT: collision guard stopped (motor bus error).';
-                latency.style.color = 'red';
+                guardMessage.textContent = 'ROBOT FAULT: collision guard stopped (motor bus error).';
+                guardMessage.style.color = '#ff8585';
             }
         }
 
@@ -216,8 +251,6 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, calibrate, l
             pc: null,
             ws: null,
             pendingTimestamps: new Set(),
-            rttMs: null,
-            rttTime: 0,
             abort: new AbortController(),
             stream: new MediaStream(),
             answerReceived: false
