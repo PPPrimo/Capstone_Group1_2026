@@ -2,7 +2,8 @@ export function initRecordings() {
     const el = id => document.getElementById(id);
     const menu = el('featureSelect');
     const record = el('recordVideo');
-    const status = el('recordStatus');
+    const label = record.closest('label');
+    const hint = label.title;
     const picker = el('archivePicker');
     const select = el('archiveSelect');
     const message = el('archiveStatus');
@@ -21,13 +22,12 @@ export function initRecordings() {
         channel = connection;
         record.disabled = channel?.readyState !== 'open';
         record.checked = !!state?.enabled;
-        status.dataset.active = String(record.checked);
-        status.textContent = state?.error || (record.disabled ? 'Connect to record'
-            : record.checked ? 'Recording · Stops on disconnect' : 'Recording off');
+        label.title = state?.error || hint;
+        record.setAttribute('aria-invalid', String(!!state?.error));
+        record.setAttribute('aria-label', state?.error ? 'Record video. ' + state.error : 'Record video');
     }
     record.addEventListener('change', () => {
         channel.send(JSON.stringify({action: 'record', enabled: record.checked}));
-        status.textContent = 'Waiting for confirmation';
     });
 
     function clock(us) {

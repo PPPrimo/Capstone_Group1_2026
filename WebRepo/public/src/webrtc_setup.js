@@ -1,6 +1,6 @@
 import { initLiveWebRTC } from '/api/webrtc/live_webrtc.js?v=20261228-6';
 import { initSerialLeader } from './leader_serial.js?v=20261217-1';
-import { initRecordings } from './recordings.js?v=20261225-1';
+import { initRecordings } from './recordings.js?v=20261229-2';
 
 const CONFIG = {
     robotName: '',
