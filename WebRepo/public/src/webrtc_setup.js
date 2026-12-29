@@ -8,6 +8,14 @@ const CONFIG = {
 };
 
 function init() {
+    // Give both plots the width available in the narrower toolbar.
+    const metrics = [...document.querySelectorAll('.metric-space')];
+    const alignPlots = new ResizeObserver(() => {
+        const width = Math.min(...metrics.map(metric => metric.getBoundingClientRect().width));
+        document.getElementById('feature1').style.setProperty('--metric-width', width + 'px');
+    });
+    metrics.forEach(metric => alignPlots.observe(metric));
+
     const recordings = initRecordings();
     initLiveWebRTC(CONFIG, {
         recordings,
