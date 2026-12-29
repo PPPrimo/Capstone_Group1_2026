@@ -27,19 +27,53 @@ function init() {
     const mode = document.getElementById('tbt');
     const master = document.getElementById('masterMode');
     const leader = initSerialLeader(() => {
-        if (!recordings.reviewing() && CONFIG.robotName && mode.value === 'None') {
+        if (!recordings.reviewing() && CONFIG.robotName && mode.value === 'None' && favorite(mode) !== 'None') {
             mode.value = 'Direct_Control';
+            updateStars();
             window.liveWebRTC.refresh();
         }
     });
+    // Only restore defaults until the user makes a selection in this session.
+    let account = null;
+    let restoreName = true, restoreRole = true;
+    const fields = [name, role, mode];
+    const key = field => JSON.stringify(['teleop.default', account, field.id, field === role ? name.value : '']);
+    function favorite(field) {
+        try { return localStorage.getItem(key(field)); }
+        catch { return null; }
+    }
+    function updateStars() {
+        for (const field of fields) {
+            const star = field.parentElement.querySelector('.favorite');
+            const selected = !!field.value && favorite(field) === field.value;
+            const label = field.labels[0].textContent.replace(':', '').toLowerCase();
+            star.disabled = !account || !field.value || field.disabled;
+            star.textContent = selected ? '★' : '☆';
+            star.setAttribute('aria-pressed', String(selected));
+            star.title = selected ? `Clear default ${label}` : `Set default ${label} on this browser`;
+            star.setAttribute('aria-label', star.title);
+        }
+    }
+    for (const field of fields) {
+        field.parentElement.querySelector('.favorite').onclick = () => {
+            try {
+                if (favorite(field) === field.value) localStorage.removeItem(key(field));
+                else localStorage.setItem(key(field), field.value);
+                updateStars();
+            } catch {
+                status.textContent = 'Browser storage unavailable. Default not saved.';
+            }
+        };
+    }
+    updateStars();
     let robots = [];
     let socket = null;
     let reconnectTimer = null;
     let reconnectDelay = 500;
     let paused = false;
 
-    function fill(select, values, placeholder) {
-        const selected = select.value;
+    function fill(select, values, placeholder, restore) {
+        const selected = restore ? favorite(select) || select.value : select.value;
         select.replaceChildren(new Option(placeholder, ''), ...values.map(value => new Option(value, value)));
         select.value = values.includes(selected) ? selected : '';
         select.disabled = values.length === 0;
@@ -55,7 +89,10 @@ function init() {
         const changed = CONFIG.robotName !== previousName || CONFIG.robotRole !== previousRole;
         mode.disabled = master.disabled = !connected;
         if (!connected) master.checked = false;
-        if (!recordings.reviewing() && changed && connected && leader.connected() && mode.value === 'None') mode.value = 'Direct_Control';
+        if (!recordings.reviewing() && changed && connected && leader.connected() && mode.value === 'None' && favorite(mode) !== 'None') {
+            mode.value = 'Direct_Control';
+        }
+        updateStars();
         status.textContent = robot ? {
             connected: 'Connected', lost: 'Lost — waiting for recovery...', confirmed_lost: 'Confirmed lost'
         }[robot.status] : (robots.length ? 'Select a robot and role.' : 'Waiting for a robot to connect...');
@@ -66,7 +103,7 @@ function init() {
     }
 
     function updateRoles() {
-        fill(role, robots.filter(robot => robot.robot_name === name.value).map(robot => robot.robot_role), 'Select role');
+        fill(role, robots.filter(robot => robot.robot_name === name.value).map(robot => robot.robot_role), 'Select role', restoreRole);
         selectionChanged();
     }
 
@@ -76,9 +113,16 @@ function init() {
         socket = new WebSocket(`${protocol}//${location.host}/api/webrtc/robots`);
         socket.onmessage = event => {
             const message = JSON.parse(event.data);
+            if (message.user_id && account !== message.user_id) {
+                account = message.user_id;
+                restoreName = restoreRole = true;
+                name.value = role.value = '';
+                master.checked = false;
+                mode.value = favorite(mode) || 'None';
+            }
             robots = message.robots;
             reconnectDelay = 500;
-            fill(name, [...new Set(robots.map(robot => robot.robot_name))].sort(), 'Select robot');
+            fill(name, [...new Set(robots.map(robot => robot.robot_name))].sort(), 'Select robot', restoreName);
             updateRoles();
         };
         socket.onclose = event => {
@@ -95,11 +139,21 @@ function init() {
     }
 
     document.getElementById('featureSelect').addEventListener('change', () => {
+        updateStars();
         if (recordings.reviewing()) socket?.close();
         else connectStatus();
     });
-    name.addEventListener('change', updateRoles);
-    role.addEventListener('change', selectionChanged);
+    name.addEventListener('change', () => {
+        restoreName = false;
+        restoreRole = true;
+        role.value = '';
+        updateRoles();
+    });
+    role.addEventListener('change', () => {
+        restoreRole = false;
+        selectionChanged();
+    });
+    mode.addEventListener('change', updateStars);
     window.addEventListener('pagehide', () => {
         paused = true;
         clearTimeout(reconnectTimer);

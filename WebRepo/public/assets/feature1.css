@@ -74,7 +74,20 @@
 .connection-toggle input:focus-visible { outline: 2px solid white; outline-offset: 3px; }
 
 #feature1_top_bar, #feature_1_bottom { gap: .55rem 1rem; }
-#feature1_top_bar > label + label { padding-left: 1rem; }
+#feature1_top_bar > .robot-selector { border-left: 1px solid #666; padding-left: .55rem; }
+.favorite {
+  background: none;
+  border: 0;
+  padding: 0;
+  width: 1.4rem;
+  height: 2.25rem;
+  color: #c5cdd6;
+  font: 1.3rem/1 "Segoe UI Symbol", sans-serif;
+  cursor: pointer;
+}
+.favorite:disabled { opacity: .4; cursor: default; }
+.favorite:enabled:hover, .favorite[aria-pressed="true"] { color: #ffce54; }
+.favorite:focus-visible { outline: 2px solid #5a9cdd; border-radius: 4px; }
 .control-metrics {
   display: flex;
   align-items: center;
@@ -134,17 +147,17 @@
   font-size: .85rem;
 }
 #guardMessage { color: #ffd68c; }
-@media (max-width: 1380px) {
+@media (max-width: 1470px) {
   #feature1_top_bar { column-gap: .6rem; font-size: .875rem; }
-  #feature1_top_bar > label + label { padding-left: .6rem; }
+  #feature1_top_bar > .robot-selector { padding-left: .35rem; }
 }
-@media (max-width: 1190px) {
+@media (max-width: 1300px) {
   .switch-detail { display: none; }
   .connection-switches { gap: .8rem; }
   .control-metrics { flex-basis: 26rem; gap: .55rem; }
-  #feature1_top_bar label { gap: .25rem; }
+  #feature1_top_bar :is(label, .robot-selector) { gap: .25rem; }
   #feature1_top_bar select { padding-inline: .3rem; }
-  #feature1_top_bar > label + label { padding-left: 0; border: 0; }
+  #feature1_top_bar > .robot-selector { padding-left: 0; border: 0; }
   .metric { flex-basis: 14rem; gap: .55rem; }
 }
 @media (max-width: 700px) {
