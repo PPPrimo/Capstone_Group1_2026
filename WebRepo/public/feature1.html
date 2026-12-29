@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Remote Control</title>
   <link rel="stylesheet" href="./assets/base.css?v=20261104-1" />
-  <link rel="stylesheet" href="./assets/feature1.css?v=20261228-5" />
+  <link rel="stylesheet" href="./assets/feature1.css?v=20261229-1" />
 </head>
 <body>
   <section id="feature1" class="panel">
@@ -103,19 +103,19 @@
           <input id="recordVideo" type="checkbox" role="switch" disabled /> <span>Record<span class="switch-detail"> video</span></span>
         </label>
       </div>
-      <div class="metric" id="latencyPlot" title="Command round trip · last 30 replies">
-        <strong>Latency</strong>
-        <div class="readings">Max <b>—</b><span>Current</span> <b>—</b></div>
-        <svg viewBox="0 0 290 100" preserveAspectRatio="none" aria-hidden="true">
-          <polyline vector-effect="non-scaling-stroke" />
-        </svg>
-      </div>
       <div class="live-status">
         <span id="robotStatus" role="status">Loading robots...</span>
         <span id="leaderStatus" role="status">No local leader connected.</span>
         <span id="recordStatus" role="status"></span>
         <span id="liveData">Waiting for data...</span>
         <span id="guardMessage" role="status"></span>
+      </div>
+      <div class="metric" id="latencyPlot" title="Command round trip · last 30 replies">
+        <strong>Latency</strong>
+        <div class="readings">Max <b>—</b><span>Current</span> <b>—</b></div>
+        <svg viewBox="0 0 290 100" preserveAspectRatio="none" aria-hidden="true">
+          <polyline vector-effect="non-scaling-stroke" />
+        </svg>
       </div>
     </div>
 

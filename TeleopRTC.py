@@ -17,6 +17,7 @@ from aiortc import RTCPeerConnection, RTCSessionDescription, RTCConfiguration, R
 from TeleopHardware import parse_options, shared_arm
 from RobotFiles.WebRTC import RobotRTC, CameraSource, SideBySide
 from RobotFiles.WebRTC.RtcVideo import CAMERA_BACKEND
+from RobotFiles.WebRTC.Telemetry import cpu_load
 
 logger = logging.getLogger(__name__)
 SERVER_URL = os.getenv("PUBLISH_URL", "https://teleopdeck.com/").rstrip("/")
@@ -34,8 +35,8 @@ async def receive_loop(rtc, link):
         except TimeoutError:
             if not idle.expired():
                 raise
-            status, _, cpu = link.snapshot()
-            rtc.send_control({"guard": status, "cpuLoad": cpu})
+            status, _ = link.snapshot()
+            rtc.send_control({"guard": status, "cpuLoad": cpu_load()})
             continue
         try:
             control = json.loads(raw_control)
@@ -47,10 +48,10 @@ async def receive_loop(rtc, link):
         if not isinstance(command, dict):
             continue
 
-        if command:
+        status, pose = link.snapshot()
+        if command and status["state"] != "disconnected":
             link.send(command)
-        status, pose, cpu = link.snapshot()
-        reply = {"guard": status, "cpuLoad": cpu}
+        reply = {"guard": status, "cpuLoad": cpu_load()}
         timestamp = control.get("timestamp")
         if type(timestamp) in (int, float) and 0 <= timestamp < float("inf"):
             reply["echo_timestamp"] = timestamp
@@ -63,10 +64,9 @@ async def send_leader_commands(link, send_control, latest, pending_timestamps):
     last_status = time.monotonic()
     while True:
         now = time.monotonic()
-        _, pose, cpu = link.snapshot()
-        if pose is not None:
-            send_control({"timestamp": now, "leadState": pose, "cpuLoad": cpu})
-            pending_timestamps.append(now)
+        _, pose = link.snapshot()
+        send_control({"timestamp": now, "leadState": pose or {}, "cpuLoad": cpu_load()})
+        pending_timestamps.append(now)
         if now - last_status >= STATUS_PERIOD:
             rtt_ms = latest["rtt_ms"] if now - latest["rtt_time"] <= 1 else None
             logger.info("Control RTT: %s", "N/A" if rtt_ms is None else f"{rtt_ms:.1f} ms")

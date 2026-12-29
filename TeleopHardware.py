@@ -12,7 +12,6 @@ import threading
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-import psutil
 from filelock import FileLock, Timeout
 
 from RobotFiles.Drivers.BusDiscovery import bus_roles, expected_ids, match_ports
@@ -96,12 +95,12 @@ class SharedArm:
     def send(self, command):
         self.write(COMMAND, (time.monotonic(), command))
 
-    def publish(self, status, pose, cpu):
-        self.write(TELEMETRY, (time.monotonic(), status, pose, cpu))
+    def publish(self, status, pose):
+        self.write(TELEMETRY, (time.monotonic(), status, pose))
 
     def snapshot(self):
         packet = self.read(TELEMETRY)
-        return packet[1:] if packet else ({"state": "disconnected"}, None, None)
+        return packet[1:3] if packet else ({"state": "disconnected"}, None)
 
 
 def make_device(args, name, port, roles):
@@ -148,13 +147,8 @@ def serve_bus(args, name, port, roles, links, stop):
 
         logging.info("%s on %s ready for %s", name, port, list(roles))
         last = dict.fromkeys(roles, time.monotonic())
-        cpu = psutil.cpu_percent(interval=None)
-        cpu_at = time.monotonic()
         while not stop.is_set():
             now = time.monotonic()
-            if now - cpu_at >= 0.5:
-                cpu = psutil.cpu_percent(interval=None)
-                cpu_at = now
             for role, (arm, guard) in workers.items():
                 link = links[role]
                 at, command = link.read(COMMAND) or (0, None)
@@ -176,7 +170,7 @@ def serve_bus(args, name, port, roles, links, stop):
                     status = command or {}
                     positions, pose = arm.position_sample()
                     guard.update(status, positions, arm.get_current())
-                link.publish(status, pose, cpu)
+                link.publish(status, pose)
             stop.wait(max(0, 1 / HARDWARE_HZ - (time.monotonic() - now)))
 
 
@@ -208,7 +202,7 @@ def run_hardware(args):
             logging.exception("%s stopped", name)
         finally:
             for role in bus_roles(layout[name]):
-                links[role].publish({"state": "fault" if name in failed else "disconnected"}, None, None)
+                links[role].publish({"state": "fault" if name in failed else "disconnected"}, None)
 
     with ExitStack() as cleanup:
         for bus in layout.values():

@@ -18,7 +18,7 @@ from urllib.parse import quote
 import asyncio
 import logging
 import aiohttp
-import psutil
+from RobotFiles.WebRTC.Telemetry import cpu_load
 from aiortc import RTCPeerConnection, RTCSessionDescription, RTCConfiguration, RTCIceServer
 
 SERVER_URL = os.getenv("PUBLISH_URL", "https://teleopdeck.com/").rstrip("/")
@@ -59,20 +59,6 @@ logger = logging.getLogger(__name__)
 STATUS_PERIOD = 5.0
 k_readFreq = 10  # (Hz) Python leader command rate and idle guard status rate
 """Global Variables End"""
-
-_cpu_load = psutil.cpu_percent(interval=None)
-_cpu_time = time.monotonic()
-
-
-def cpu_load():
-    """System-wide utilization across all cores, in percent."""
-    global _cpu_load, _cpu_time
-    now = time.monotonic()
-    if now - _cpu_time >= 0.5:
-        _cpu_load = psutil.cpu_percent(interval=None)
-        _cpu_time = now
-    return _cpu_load
-
 
 async def receive_loop(rtc, arm):
     while True:
