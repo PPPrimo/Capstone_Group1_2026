@@ -13,9 +13,8 @@ function historyPlot(id, unit, scale) {
             const peak = Math.max(...samples);
             max.textContent = format(peak);
             current.textContent = format(value);
-            const ceiling = scale || peak || 1;
             const points = samples.map((v, i) =>
-                `${(30 - samples.length + i) * 10},${100 - v * 100 / ceiling}`);
+                `${(30 - samples.length + i) * 10},${100 - Math.min(scale, Math.max(0, v)) * 100 / scale}`);
             if (points.length === 1) points.push(points[0]);
             line.setAttribute('points', points.join(' '));
             clearTimeout(stale);
@@ -41,7 +40,7 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, calibrate, g
     master.checked = false;
 
     const cpu = historyPlot('cpuPlot', '%', 100);
-    const latency = historyPlot('latencyPlot', ' ms');
+    const latency = historyPlot('latencyPlot', ' ms', 200);
     let session = null;
     let reconnectTimer = null;
     let reconnectDelay = 500;

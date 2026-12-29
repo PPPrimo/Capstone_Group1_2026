@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Remote Control</title>
   <link rel="stylesheet" href="./assets/base.css?v=20261104-1" />
-  <link rel="stylesheet" href="./assets/feature1.css?v=20261229-2" />
+  <link rel="stylesheet" href="./assets/feature1.css?v=20261229-3" />
 </head>
 <body>
   <section id="feature1" class="panel">
@@ -38,7 +38,7 @@
             <option value="None" selected>None</option>
           </select>
         </div>
-        <div class="metric" id="cpuPlot" title="Robot CPU utilization · last 30 readings">
+        <div class="metric" id="cpuPlot" title="Robot CPU utilization (0–100%) · last 30 readings">
           <strong>CPU</strong>
           <div class="readings">Max <b>—</b><span>Current</span> <b>—</b></div>
           <svg viewBox="0 0 290 100" preserveAspectRatio="none" aria-hidden="true">
@@ -109,7 +109,7 @@
         <span id="liveData">Waiting for data...</span>
         <span id="guardMessage" role="status"></span>
       </div>
-      <div class="metric" id="latencyPlot" title="Command round trip · last 30 replies">
+      <div class="metric" id="latencyPlot" title="Command round trip (0–200 ms) · last 30 replies">
         <strong>Latency</strong>
         <div class="readings">Max <b>—</b><span>Current</span> <b>—</b></div>
         <svg viewBox="0 0 290 100" preserveAspectRatio="none" aria-hidden="true">
@@ -119,7 +119,7 @@
     </div>
 
   </section>
-  <script type="module" src="./src/webrtc_setup.js?v=20261229-2"></script>
+  <script type="module" src="./src/webrtc_setup.js?v=20261229-3"></script>
   <script src="./assets/read_only.js?v=20251222"></script>
 </body>
 </html>
