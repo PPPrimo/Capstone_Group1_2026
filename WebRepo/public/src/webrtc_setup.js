@@ -39,6 +39,7 @@ function init() {
     const fields = [name, role, mode];
     const key = field => JSON.stringify(['teleop.default', account, field.id, field === role ? name.value : '']);
     function favorite(field) {
+        if (!account) return null;
         try { return localStorage.getItem(key(field)); }
         catch { return null; }
     }
@@ -47,10 +48,12 @@ function init() {
             const star = field.parentElement.querySelector('.favorite');
             const selected = !!field.value && favorite(field) === field.value;
             const label = field.labels[0].textContent.replace(':', '').toLowerCase();
-            star.disabled = !account || !field.value || field.disabled;
+            star.disabled = !account || !field.value;
             star.textContent = selected ? '★' : '☆';
             star.setAttribute('aria-pressed', String(selected));
             star.title = selected ? `Clear default ${label}` : `Set default ${label} on this browser`;
+            if (!account) star.title = 'Waiting for your account';
+            else if (!field.value) star.title = `Select a ${label} first`;
             star.setAttribute('aria-label', star.title);
         }
     }
@@ -66,6 +69,14 @@ function init() {
         };
     }
     updateStars();
+    const identity = fetch('/api/me', {cache: 'no-store'})
+        .then(response => response.ok ? response.json() : null)
+        .then(profile => {
+            account = profile?.id || null;
+            if (account && !recordings.reviewing()) mode.value = favorite(mode) || 'None';
+            updateStars();
+        })
+        .catch(() => { status.textContent = 'Could not load account preferences.'; });
     let robots = [];
     let socket = null;
     let reconnectTimer = null;
@@ -111,19 +122,16 @@ function init() {
         if (paused || socket || recordings.reviewing()) return;
         const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
         socket = new WebSocket(`${protocol}//${location.host}/api/webrtc/robots`);
-        socket.onmessage = event => {
+        const connection = socket;
+        socket.onmessage = async event => {
+            await identity;
+            if (connection !== socket) return;
             const message = JSON.parse(event.data);
-            if (message.user_id && account !== message.user_id) {
-                account = message.user_id;
-                restoreName = restoreRole = true;
-                name.value = role.value = '';
-                master.checked = false;
-                mode.value = favorite(mode) || 'None';
-            }
             robots = message.robots;
             reconnectDelay = 500;
             fill(name, [...new Set(robots.map(robot => robot.robot_name))].sort(), 'Select robot', restoreName);
             updateRoles();
+            if (!account) status.textContent = "Sign in again to save defaults.";
         };
         socket.onclose = event => {
             socket = null;

@@ -130,6 +130,7 @@ async def security_headers_and_methods(request: Request, call_next):
 @app.get("/api/me")
 async def me(user: User = Depends(current_active_user)):
     return {
+        "id": str(user.id),
         "email": user.email,
         "is_superuser": user.is_superuser,
     }

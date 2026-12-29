@@ -79,7 +79,8 @@
   background: none;
   border: 0;
   padding: 0;
-  width: 1.4rem;
+  width: 2rem;
+  margin-inline: -.25rem;
   height: 2.25rem;
   color: #c5cdd6;
   font: 1.3rem/1 "Segoe UI Symbol", sans-serif;

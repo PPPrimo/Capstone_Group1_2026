@@ -143,7 +143,7 @@ async def robot_status(websocket: WebSocket):
                 states = {(robot["robot_name"], robot["robot_role"]): robot for robot in robots}
 
                 async def send_snapshot():
-                    await websocket.send_json({"type": "robot_status", "user_id": str(user.id), "robots":
+                    await websocket.send_json({"type": "robot_status", "robots":
                                                [states[key] for key in sorted(states)]})
 
                 await send_snapshot()
