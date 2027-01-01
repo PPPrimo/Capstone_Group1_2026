@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Remote Control</title>
   <link rel="stylesheet" href="./assets/base.css?v=20261104-1" />
-  <link rel="stylesheet" href="./assets/feature1.css?v=20261229-4" />
+  <link rel="stylesheet" href="./assets/feature1.css?v=20270101-1" />
 </head>
 <body>
   <section id="feature1" class="panel">
@@ -104,6 +104,9 @@
         <label class="connection-toggle" title="Record while connected. Disconnecting stops recording.">
           <input id="recordVideo" type="checkbox" role="switch" disabled /> <span>Record<span class="switch-detail"> video</span></span>
         </label>
+        <label class="connection-toggle" title="Log CPU and latency locally. Switch off to download a .txt file.">
+          <input id="logTelemetry" type="checkbox" role="switch" disabled /> <span>Log</span>
+        </label>
       </div>
       <div class="live-status">
         <span id="robotStatus" role="status">Loading robots...</span>
@@ -123,7 +126,7 @@
     </div>
 
   </section>
-  <script type="module" src="./src/webrtc_setup.js?v=20261229-4"></script>
+  <script type="module" src="./src/webrtc_setup.js?v=20270101-1"></script>
   <script src="./assets/read_only.js?v=20251222"></script>
 </body>
 </html>

@@ -30,7 +30,7 @@ function historyPlot(id, unit, scale) {
 }
 
 // Browser WebRTC implementation, served through the authenticated module route.
-export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, calibrate, guardMessage, video, recordings }) {
+export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, calibrate, log, guardMessage, video, recordings }) {
     if (!el || !toggle || !retry || !master || !guardMessage || !video) {
         throw new Error('Missing WebRTC configuration or page elements.');
     }
@@ -48,6 +48,31 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, calibrate, g
     let authBlocked = false;
     let guardStatus = null;   // latest collision-guard status from the robot's telemetry
     let guardTime = 0;        // when it arrived (ms)
+
+    function downloadLog(s) {
+        if (!s.log) return;
+        const { rows, filename } = s.log;
+        s.log = null;
+        log.checked = false;
+        const file = new Blob(rows, { type: 'text/plain;charset=utf-8' });
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(file);
+        link.download = filename;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    }
+
+    log.onchange = () => {
+        if (!log.checked) return downloadLog(session);
+        const { robotName, robotRole } = session;
+        const stamp = new Date().toISOString().replaceAll(':', '-');
+        session.log = {
+            filename: `${robotName}_${robotRole}_${stamp}.txt`.replace(/[^a-zA-Z0-9_.-]/g, '_'),
+            rows: ['Timestamp_UTC,Robot,Role,CPU_Percent,Latency_ms\r\n'],
+            labels: [robotName, robotRole].map(v => '"' + v.replaceAll('"', '""') + '"').join(','),
+            start: performance.now(), bucket: -1
+        };
+    };
 
     function sendPacket(s, message = null) {
         if (!current(s) || s.channel.readyState !== 'open') return;
@@ -111,6 +136,8 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, calibrate, g
         session = null;
         if (!old) return;
 
+        downloadLog(old);
+        log.disabled = true;
         clearTimeout(old.idleTimer);
         clearInterval(old.calibrationTimer);
         calibrate.checked = false;
@@ -192,8 +219,18 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, calibrate, g
 
         const obj = JSON.parse(data);
         cpu.add(obj.cpuLoad);
-        if (s.pendingTimestamps.delete(obj.echo_timestamp)) {
-            latency.add(receivedAt - obj.echo_timestamp * 1000);
+        const rtt = s.pendingTimestamps.delete(obj.echo_timestamp)
+            ? receivedAt - obj.echo_timestamp * 1000 : null;
+        if (rtt !== null) latency.add(rtt);
+        // Keep one sample per 100 ms window, preferring replies with measured latency.
+        if (s.log && receivedAt >= s.log.start) {
+            const data = s.log;
+            const bucket = Math.floor((receivedAt - data.start) / 100);
+            if (bucket !== data.bucket || rtt !== null) {
+                if (bucket === data.bucket) data.rows.pop();
+                data.bucket = bucket;
+                data.rows.push(`${new Date().toISOString()},${data.labels},${obj.cpuLoad ?? ''},${rtt?.toFixed(2) ?? ''}\r\n`);
+            }
         }
         guardMessage.textContent = '';
         // Collision guard status from the robot (repeated in every telemetry message).
@@ -235,7 +272,10 @@ export function initLiveWebRTC(CONFIG, { el, toggle, retry, master, calibrate, g
         channel.binaryType = 'arraybuffer';
         channel.onopen = whenCurrent(s, () => {
             setText('DataChannel open. Waiting for data...');
-            if (channel === s.channel) sendPacket(s);
+            if (channel === s.channel) {
+                log.disabled = false;
+                sendPacket(s);
+            }
         });
         channel.onmessage = whenCurrent(s, event => {
             showMessage(s, event.data).catch(error => connectionError(s, error));
